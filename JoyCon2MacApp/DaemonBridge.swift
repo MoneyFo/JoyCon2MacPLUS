@@ -624,6 +624,16 @@ class DaemonBridge: ObservableObject {
             guard let self, change.newValue == true else { return }
             DispatchQueue.main.async {
                 if generation != self.daemonGeneration { return }
+                // LaunchServices can hand back the dying old helper while the new one starts:
+                // adopt the live helper instead of tearing down the pipe it writes to.
+                if let live = NSRunningApplication.runningApplications(withBundleIdentifier: "local.joycon2mac.daemon")
+                    .first(where: { !$0.isTerminated && $0.processIdentifier != app.processIdentifier }) {
+                    TelemetryStore.shared.append("[daemon] helper \(app.processIdentifier) exited, following live helper \(live.processIdentifier)")
+                    self.daemonApplication = live
+                    self.isDaemonRunning = true
+                    self.observeDaemonTermination(app: live, generation: generation)
+                    return
+                }
                 self.handleDaemonTerminated()
             }
         }
