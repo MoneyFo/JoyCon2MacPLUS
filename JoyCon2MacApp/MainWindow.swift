@@ -308,7 +308,7 @@ struct MainWindow: View {
         }
         .toggleStyle(.button)
         .labelStyle(.toolbarButton)
-        .help(daemonBridge.isDaemonRunning ? "Stop the JoyCon2Mac daemon" : "Start the JoyCon2Mac daemon")
+        .help(daemonBridge.isDaemonRunning ? "Stop the JoyCon2Mac+ daemon" : "Start the JoyCon2Mac+ daemon")
     }
 
     private var statusSubtitle: String {

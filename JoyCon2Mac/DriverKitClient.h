@@ -71,6 +71,7 @@ struct JoyConHIDModeData {
 // caller can keep it as "not sent". A dead connection is reopened
 // automatically; nothing here blocks beyond the IOKit call itself.
 - (BOOL)postGamepadReport:(struct JoyConReportData)report;
+- (BOOL)postGamepad2Report:(struct JoyConReportData)report; // split mode: player 2 DualSense
 // NO also when the installed driver is older than this and has no motion.
 - (BOOL)postMotionReport:(struct JoyConMotionReportData)report;
 - (BOOL)postMouseReport:(struct JoyConMouseReportData)report;

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_DIR="$ROOT_DIR/build/JoyCon2Mac.app"
+APP_DIR="$ROOT_DIR/build/JoyCon2Mac+.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -30,7 +30,7 @@ if [ ! -x "$DAEMON" ]; then
     exit 1
 fi
 
-echo "Building JoyCon2Mac.app..."
+echo "Building JoyCon2Mac+.app..."
 /bin/rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPER_MACOS"
 cp "$ROOT_DIR/JoyCon2MacApp/Info.plist" "$CONTENTS_DIR/Info.plist"

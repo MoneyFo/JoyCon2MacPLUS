@@ -250,6 +250,11 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
     return [self callSelector:0 input:&report inputSize:sizeof(report) operation:"post gamepad report"];
 }
 
+- (BOOL)postGamepad2Report:(struct JoyConReportData)report {
+    // Method selector 7: the split-mode player 2 DualSense
+    return [self callSelector:7 input:&report inputSize:sizeof(report) operation:"post player 2 report"];
+}
+
 - (BOOL)postMotionReport:(struct JoyConMotionReportData)report {
     io_connect_t connection = [self liveConnection];
     if (connection == IO_OBJECT_NULL) return NO;

@@ -1,3 +1,14 @@
+# JoyCon2Mac+
+
+JoyCon2Mac+ is a local fork of [JoyCon2Mac](https://github.com/OZORDI/JoyCon2Mac). It adds:
+
+- **Two players (Joy-Cons sideways):** a toggle in Settings → Virtual Driver. Each Joy-Con becomes its own virtual DualSense, held sideways: the left one is player 1, the right one player 2. The right Joy-Con uses driver selector 6 and the `DualSense2DeviceProperties` personality (serial `…:12`).
+- **Xcode 27 build fixes:** deployment target 13.0, no DriverKit system header override, and the keyboard device header copy in `build_driver.sh`.
+
+The build produces `build/JoyCon2Mac+.app`. Bundle identifiers stay `local.joycon2mac.*`, so an installed driver and saved settings carry over.
+
+The original README follows.
+
 # JoyCon2Mac
 
 JoyCon2Mac is a native macOS driver and companion app for Nintendo Switch 2 Joy-Cons. It connects to the Joy-Cons over Bluetooth Low Energy, then exposes virtual HID devices through a DriverKit system extension so macOS apps can see a real controller and mouse.

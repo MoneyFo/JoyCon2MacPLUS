@@ -47,7 +47,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         
         if let button = statusItem?.button {
-            button.image = NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: "JoyCon2Mac")
+            button.image = NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: "JoyCon2Mac+")
             button.action = #selector(togglePopover)
             button.target = self
         }

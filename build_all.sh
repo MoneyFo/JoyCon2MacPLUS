@@ -11,7 +11,7 @@ SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}"
 # activation with "Extension not found in App bundle" even if the bundle
 # itself is fine.
 DEXT_NAME="local.joycon2mac.driver.dext"
-SYSTEM_EXTENSIONS_DIR="$ROOT_DIR/build/JoyCon2Mac.app/Contents/Library/SystemExtensions"
+SYSTEM_EXTENSIONS_DIR="$ROOT_DIR/build/JoyCon2Mac+.app/Contents/Library/SystemExtensions"
 PREBUILT_DEXT="$ROOT_DIR/build/xcode/Release/$DEXT_NAME"
 LEGACY_DEXT="$ROOT_DIR/build/xcode/Release/VirtualJoyConDriver.dext"
 
@@ -23,7 +23,7 @@ embed_dext() {
     if [ ! -d "$source" ]; then
         return 1
     fi
-    if [ ! -d "$ROOT_DIR/build/JoyCon2Mac.app" ]; then
+    if [ ! -d "$ROOT_DIR/build/JoyCon2Mac+.app" ]; then
         return 1
     fi
     mkdir -p "$SYSTEM_EXTENSIONS_DIR"
@@ -34,13 +34,13 @@ embed_dext() {
     cp -R "$source" "$SYSTEM_EXTENSIONS_DIR/$DEXT_NAME"
     codesign -s "$SIGN_IDENTITY" -f --deep --generate-entitlement-der \
         --entitlements "$ROOT_DIR/JoyCon2MacApp/JoyCon2Mac.entitlements" \
-        "$ROOT_DIR/build/JoyCon2Mac.app" >/dev/null
+        "$ROOT_DIR/build/JoyCon2Mac+.app" >/dev/null
 }
 
 # If we already have a pre-built dext around, embed it immediately so
 # build_all.sh never leaves the .app without its dext.
 if embed_dext "$PREBUILT_DEXT"; then
-    echo "Embedded pre-built DriverKit extension in JoyCon2Mac.app/Contents/Library/SystemExtensions."
+    echo "Embedded pre-built DriverKit extension in JoyCon2Mac+.app/Contents/Library/SystemExtensions."
 elif embed_dext "$LEGACY_DEXT"; then
     echo "Embedded legacy-named pre-built DriverKit extension (will be rebuilt under the correct name)."
 fi
@@ -50,9 +50,9 @@ echo "Attempting DriverKit build..."
 if "$ROOT_DIR/build_driver.sh"; then
     echo "DriverKit extension built."
     # Clean out any stale copies in Resources/ from older builds.
-    /bin/rm -rf "$ROOT_DIR/build/JoyCon2Mac.app/Contents/Resources/VirtualJoyConDriver.dext" 2>/dev/null || true
+    /bin/rm -rf "$ROOT_DIR/build/JoyCon2Mac+.app/Contents/Resources/VirtualJoyConDriver.dext" 2>/dev/null || true
     if embed_dext "$PREBUILT_DEXT"; then
-        echo "Embedded freshly-built DriverKit extension in JoyCon2Mac.app/Contents/Library/SystemExtensions."
+        echo "Embedded freshly-built DriverKit extension in JoyCon2Mac+.app/Contents/Library/SystemExtensions."
     fi
 else
     echo "DriverKit build failed. The daemon and GUI app are still built."

@@ -218,6 +218,16 @@ cat > "$DEXT_CONTENTS/Info.plist" <<PLIST
                     <key>IOUserClass</key>
                     <string>VirtualJoyConDualSenseDevice</string>
                 </dict>
+                <key>DualSense2DeviceProperties</key>
+                <dict>
+                    <!-- split mode: the right Joy-Con as player 2 -->
+                    <key>IOClass</key>
+                    <string>AppleUserHIDDevice</string>
+                    <key>IOUserClass</key>
+                    <string>VirtualJoyConDualSenseDevice</string>
+                    <key>JoyConPlayer</key>
+                    <integer>2</integer>
+                </dict>
                 <key>MouseDeviceProperties</key>
                 <dict>
                     <key>IOClass</key>

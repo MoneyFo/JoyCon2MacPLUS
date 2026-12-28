@@ -446,6 +446,9 @@ class DaemonBridge: ObservableObject {
         if UserDefaults.standard.bool(forKey: "sdlOnlyMode") {
             processArguments.append("--sdl-only")
         }
+        if UserDefaults.standard.bool(forKey: "splitMode") {
+            processArguments.append("--split")
+        }
         process.arguments = processArguments
         process.standardOutput = pipe
         process.standardError = pipe
@@ -575,6 +578,9 @@ class DaemonBridge: ObservableObject {
             }
             if UserDefaults.standard.bool(forKey: "sdlOnlyMode") {
                 arguments.append("--sdl-only")
+            }
+            if UserDefaults.standard.bool(forKey: "splitMode") {
+                arguments.append("--split")
             }
             configuration.arguments = arguments
 

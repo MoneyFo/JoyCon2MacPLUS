@@ -107,7 +107,8 @@ enum : uint64_t {
     kVirtualJoyConSelectorHIDMode = 4,
     kVirtualJoyConSelectorKeyboard = 5,
     kVirtualJoyConSelectorMotion  = 6,
-    kVirtualJoyConSelectorCount   = 7
+    kVirtualJoyConSelectorGamepad2 = 7,
+    kVirtualJoyConSelectorCount   = 8
 };
 
 enum : uint8_t {
@@ -123,7 +124,8 @@ enum : uint32_t {
     kVirtualLocationGamepad   = 0x4A433201,
     kVirtualLocationDualSense = 0x4A433202,
     kVirtualLocationMouse     = 0x4A433203,
-    kVirtualLocationKeyboard  = 0x4A433204
+    kVirtualLocationKeyboard  = 0x4A433204,
+    kVirtualLocationDualSense2 = 0x4A433205
 };
 
 static JoyConRumbleReportData g_latestRumbleReport = {};
@@ -764,6 +766,18 @@ kern_return_t VirtualJoyConGamepadDevice::dispatchNFCReport(JoyConNFCReportData 
 // VirtualJoyConDualSenseDevice — Sony-shaped gamepad for SDL/GameController
 // ===========================================================================
 
+// Split mode: the player 2 DualSense comes from DualSense2DeviceProperties, which sets JoyConPlayer=2
+static uint32_t DualSensePlayer(IOService * service) {
+    uint32_t player = 1;
+    OSDictionary * props = nullptr;
+    if (service->CopyProperties(&props) == kIOReturnSuccess && props) {
+        OSNumber * n = OSDynamicCast(OSNumber, props->getObject("JoyConPlayer"));
+        if (n) player = n->unsigned32BitValue();
+        props->release();
+    }
+    return player;
+}
+
 bool VirtualJoyConDualSenseDevice::init() {
     return super::init();
 }
@@ -809,11 +823,12 @@ OSDictionary * VirtualJoyConDualSenseDevice::newDeviceDescription() {
     OSNumber * vendor       = OSNumber::withNumber(static_cast<uint32_t>(0x054C), 32); // Sony
     OSNumber * product      = OSNumber::withNumber(static_cast<uint32_t>(0x0CE6), 32); // DualSense
     OSNumber * version      = OSNumber::withNumber(static_cast<uint32_t>(0x0100), 32);
-    OSNumber * location     = OSNumber::withNumber(kVirtualLocationDualSense, 32);
+    const bool player2      = DualSensePlayer(this) == 2;
+    OSNumber * location     = OSNumber::withNumber(player2 ? kVirtualLocationDualSense2 : kVirtualLocationDualSense, 32);
     OSString * transport    = OSString::withCString("USB");
     OSString * manufacturer = OSString::withCString("Sony Interactive Entertainment");
     OSString * productName  = OSString::withCString("DualSense Wireless Controller");
-    OSString * serial       = OSString::withCString("66:55:44:33:22:11");
+    OSString * serial       = OSString::withCString(player2 ? "66:55:44:33:22:12" : "66:55:44:33:22:11");
 
     if (vendor)       { description->setObject(kIOHIDVendorIDKey,       vendor);       vendor->release(); }
     if (product)      { description->setObject(kIOHIDProductIDKey,      product);      product->release(); }
@@ -899,7 +914,7 @@ kern_return_t VirtualJoyConDualSenseDevice::getReport(IOMemoryDescriptor * repor
         memcpy(&feature[1], kCalibration, sizeof(kCalibration));
         featureLength = 41;
     } else if (reportId == kDualSenseSerialFeatureReportId) {
-        feature[1] = 0x11;
+        feature[1] = DualSensePlayer(this) == 2 ? 0x12 : 0x11;
         feature[2] = 0x22;
         feature[3] = 0x33;
         feature[4] = 0x44;
@@ -1196,6 +1211,7 @@ kern_return_t VirtualJoyConKeyboardDevice::dispatchKeyboardReport(JoyConKeyboard
 struct VirtualJoyConUserClient_IVars {
     VirtualJoyConGamepadDevice * gamepadDevice;
     VirtualJoyConDualSenseDevice * dualSenseDevice;
+    VirtualJoyConDualSenseDevice * dualSense2Device; // split mode player 2, created on its first report
     VirtualJoyConMouseDevice * mouseDevice;
     VirtualJoyConKeyboardDevice * keyboardDevice;
     bool sdlOnlyMode;
@@ -1234,6 +1250,12 @@ static void releaseDualSenseDevice(VirtualJoyConUserClient * self) {
     }
 }
 
+static void releaseDualSense2Device(VirtualJoyConUserClient * self) {
+    if (self && self->ivars && self->ivars->dualSense2Device) {
+        terminateAndReleaseDevice(self->ivars->dualSense2Device);
+    }
+}
+
 static void releaseMouseDevice(VirtualJoyConUserClient * self) {
     if (self && self->ivars && self->ivars->mouseDevice) {
         terminateAndReleaseDevice(self->ivars->mouseDevice);
@@ -1252,6 +1274,7 @@ static void releaseHIDDevices(VirtualJoyConUserClient * self) {
     }
     releaseGamepadDevice(self);
     releaseDualSenseDevice(self);
+    releaseDualSense2Device(self);
     releaseMouseDevice(self);
     releaseKeyboardDevice(self);
 }
@@ -1505,6 +1528,34 @@ static kern_return_t PostMotionReport(OSObject * target, void * reference, IOUse
                                                                    client->ivars->motionReport);
 }
 
+static kern_return_t PostGamepad2Report(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    VirtualJoyConUserClient * client = OSDynamicCast(VirtualJoyConUserClient, target);
+    if (!client || !client->ivars || !arguments || !arguments->structureInput) {
+        return kIOReturnBadArgument;
+    }
+    const void * bytes = arguments->structureInput->getBytesNoCopy(0, sizeof(JoyConReportData));
+    if (!bytes) {
+        return kIOReturnBadArgument;
+    }
+    JoyConReportData report = {};
+    memcpy(&report, bytes, sizeof(report));
+
+    if (!client->ivars->dualSense2Device) {
+        IOService * created = nullptr;
+        kern_return_t kr = client->Create(client, "DualSense2DeviceProperties", &created);
+        if (kr != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient: Create(DualSense2DeviceProperties) failed 0x%x", kr);
+            return kr;
+        }
+        client->ivars->dualSense2Device = OSDynamicCast(VirtualJoyConDualSenseDevice, created);
+        if (!client->ivars->dualSense2Device) {
+            if (created) created->release();
+            return kIOReturnUnsupported;
+        }
+    }
+    return client->ivars->dualSense2Device->dispatchDualSenseReport(report, JoyConMotionReportData{});
+}
+
 static kern_return_t PostMouseReport(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
     VirtualJoyConUserClient * client = OSDynamicCast(VirtualJoyConUserClient, target);
     if (!client || !arguments || !arguments->structureInput) {
@@ -1651,6 +1702,7 @@ kern_return_t VirtualJoyConUserClient::ExternalMethod(
         { SetHIDMode,        0, 0, sizeof(JoyConHIDModeData),      0, 0 },
         { PostKeyboardReport,0, 0, sizeof(JoyConKeyboardReportData), 0, 0 },
         { PostMotionReport,  0, 0, sizeof(JoyConMotionReportData),   0, 0 },
+        { PostGamepad2Report,0, 0, sizeof(JoyConReportData),      0, 0 },
     };
 
     if (selector >= kVirtualJoyConSelectorCount) {

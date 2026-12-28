@@ -11,7 +11,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>JoyCon2Mac</string>
+    <string>JoyCon2Mac+</string>
+    <key>CFBundleDisplayName</key>
+    <string>JoyCon2Mac+</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <!-- Stamped at build time by version.sh from the release tag. -->
@@ -22,13 +24,13 @@
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>JoyCon2Mac connects to Nintendo Switch 2 Joy-Con controllers over Bluetooth.</string>
+    <string>JoyCon2Mac+ connects to Nintendo Switch 2 Joy-Con controllers over Bluetooth.</string>
     <key>NSHumanReadableCopyright</key>
     <string>Local development build.</string>
     <key>NSSystemExtensionUsageDescription</key>
-    <string>JoyCon2Mac installs a local DriverKit HID extension so Joy-Con 2 controllers appear as a system gamepad and mouse.</string>
+    <string>JoyCon2Mac+ installs a local DriverKit HID extension so Joy-Con 2 controllers appear as a system gamepad and mouse.</string>
     <key>OSBundleUsageDescription</key>
-    <string>JoyCon2Mac installs a local DriverKit HID extension so Joy-Con 2 controllers appear as a system gamepad and mouse.</string>
+    <string>JoyCon2Mac+ installs a local DriverKit HID extension so Joy-Con 2 controllers appear as a system gamepad and mouse.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

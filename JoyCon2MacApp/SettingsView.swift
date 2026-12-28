@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("autoReconnect") private var autoReconnect = true
     @AppStorage("showNotifications") private var showNotifications = true
     @AppStorage("sdlOnlyMode") private var sdlOnlyMode = false
+    @AppStorage("splitMode") private var splitMode = false
     @AppStorage("logLevel") private var logLevel = "Info"
     @AppStorage("deadzone") private var deadzone: Double = 0.08
     @AppStorage("stickSensitivity") private var stickSensitivity: Double = 1.0
@@ -24,7 +25,7 @@ struct SettingsView: View {
                         launchAtLogin = LoginItem.isEnabled
                     }
                 ))
-                .help("Automatically start JoyCon2Mac when you log in")
+                .help("Automatically start JoyCon2Mac+ when you log in")
 
                 Toggle("Auto-Reconnect", isOn: Binding(
                     get: { autoReconnect },
@@ -97,10 +98,19 @@ struct SettingsView: View {
                 ))
                 .help("Expose only the DualSense-compatible HID device for SDL/cloud clients")
 
+                Toggle("Two Players (Joy-Cons Sideways)", isOn: Binding(
+                    get: { splitMode },
+                    set: { enabled in
+                        splitMode = enabled
+                        daemonBridge.restartDaemon()
+                    }
+                ))
+                .help("Each Joy-Con becomes its own controller, held sideways: left is player 1, right is player 2")
+
                 SettingsActionRow(
                     icon: "puzzlepiece.extension",
                     title: "System Gamepad and Mouse",
-                    subtitle: "Install and load the local DriverKit extension so macOS and games can see JoyCon2Mac as a real HID device.",
+                    subtitle: "Install and load the local DriverKit extension so macOS and games can see JoyCon2Mac+ as a real HID device.",
                     buttonTitle: "Install/Load",
                     role: nil,
                     action: daemonBridge.installAndLoadDriver
@@ -487,7 +497,7 @@ struct LogsView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("JoyCon2Mac Telemetry")
+                    Text("JoyCon2Mac+ Telemetry")
                         .font(.headline)
                     Text("Live, memory-only event history")
                         .font(.caption)

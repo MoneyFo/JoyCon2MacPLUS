@@ -55,6 +55,7 @@ static bool g_showDetailedOutput = false;
 static bool g_emitJSON = false;
 static bool g_enableGamepad = true;
 static bool g_sdlOnlyMode = false;
+static bool g_splitMode = false;    // --split: each Joy-Con held sideways is its own controller
 static bool g_debugInput = false;   // targeted dpad + right-stick trace, opt-in
                                     // with --debug-input to avoid routine disk I/O.
 static FILE *g_debugInputFile = nullptr;    // mirrors trace lines to a file you can tail
@@ -1317,7 +1318,60 @@ void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
         }
     }
 
-    if (g_enableGamepad && g_driverClient) {
+    if (g_splitMode && g_enableGamepad && g_driverClient) {
+        // Split mode: left Joy-Con = player 1 DualSense, right = player 2, both held sideways
+        // (stick on the left). Rebuild the upright-pair button words convertButtonsToHID expects,
+        // by where each button sits once turned. Right face masks: Y 0x100, X 0x200, B 0x400, A 0x800
+        // (JoyConDecoder.h has X/B swapped; convertButtonsToHID maps 0x400 to south, 0x200 to north).
+        const bool isLeft = side == JoyConSide::Left;
+        const uint32_t b = isLeft ? g_state.leftButtons : g_state.rightButtons;
+        const StickData up = isLeft ? g_state.leftStick : g_state.rightStick;
+        uint32_t lb = 0, rb = 0;
+        if (isLeft) {   // turned counterclockwise
+            if (b & BTN_LEFT_DOWN)    rb |= 0x000800;   // east  (A)
+            if (b & BTN_LEFT_LEFT)    rb |= 0x000400;   // south (B)
+            if (b & BTN_LEFT_RIGHT)   rb |= 0x000200;   // north (X)
+            if (b & BTN_LEFT_UP)      rb |= 0x000100;   // west  (Y)
+            if (b & BTN_LEFT_SLL)     lb |= BTN_LEFT_L;
+            if (b & BTN_LEFT_SRL)     rb |= BTN_RIGHT_R;
+            if (b & BTN_LEFT_MINUS)   rb |= BTN_RIGHT_PLUS;
+            if (b & BTN_LEFT_L3)      lb |= BTN_LEFT_L3;
+            if (b & BTN_LEFT_CAPTURE) rb |= BTN_RIGHT_HOME;
+        } else {        // turned clockwise
+            if (b & 0x000200)         rb |= 0x000800;   // X -> east  (A)
+            if (b & 0x000800)         rb |= 0x000400;   // A -> south (B)
+            if (b & 0x000100)         rb |= 0x000200;   // Y -> north (X)
+            if (b & 0x000400)         rb |= 0x000100;   // B -> west  (Y)
+            if (b & BTN_RIGHT_SLR)    lb |= BTN_LEFT_L;
+            if (b & BTN_RIGHT_SRR)    rb |= BTN_RIGHT_R;
+            if (b & BTN_RIGHT_PLUS)   rb |= BTN_RIGHT_PLUS;
+            if (b & BTN_RIGHT_R3)     lb |= BTN_LEFT_L3;
+            if (b & BTN_RIGHT_HOME)   rb |= BTN_RIGHT_HOME;
+        }
+        struct JoyConReportData report;
+        memset(&report, 0, sizeof(report));   // compared with memcmp below, padding included
+        report.buttons = [DriverKitClient convertButtonsToHID:lb rightButtons:rb
+                                                       dpadUp:NO dpadDown:NO dpadLeft:NO dpadRight:NO];
+        report.dpad = makeHIDDpad(false, false, false, false);
+        // the upright stick turned a quarter, the same way as the Joy-Con
+        report.stickLX = isLeft ? up.y : (int16_t)-up.y;
+        report.stickLY = isLeft ? (int16_t)-up.x : up.x;
+
+        static JoyConReportData lastSent[2] = {};
+        static bool sent[2] = {};
+        JoyConReportData &last = lastSent[isLeft ? 0 : 1];
+        if (!sent[isLeft ? 0 : 1] || memcmp(&report, &last, sizeof(report)) != 0) {
+            last = report;
+            sent[isLeft ? 0 : 1] = true;
+            if (isLeft) {
+                g_lastGamepadReport = report;   // the SDL-only keepalive resends player 1
+                g_haveLastGamepadReport = true;
+                [g_driverClient postGamepadReport:report];
+            } else {
+                [g_driverClient postGamepad2Report:report];
+            }
+        }
+    } else if (g_enableGamepad && g_driverClient) {
         // Build the DS4/HID report using the STRIPPED side buttons/stick
         // so the virtual gamepad doesn't also see the mouse clicks and
         // cursor-drive stick tilts. The UI/telemetry path below still
@@ -1581,6 +1635,7 @@ int main(int argc, const char * argv[]) {
             else if (arg == "--debug-input") g_debugInput = true;
             else if (arg == "--no-debug-input") g_debugInput = false;
             else if (arg == "--sdl-only") g_sdlOnlyMode = true;
+            else if (arg == "--split") g_splitMode = true;
         }
 
         signal(SIGPIPE, SIG_IGN);

@@ -72,7 +72,7 @@ enum LoginItem {
                 try SMAppService.mainApp.unregister()
             }
             if enabled, SMAppService.mainApp.status == .requiresApproval {
-                return "Allow JoyCon2Mac under System Settings › General › Login Items."
+                return "Allow JoyCon2Mac+ under System Settings › General › Login Items."
             }
             return nil
         } catch {
@@ -113,7 +113,7 @@ final class ControllerNotifier {
                 TelemetryStore.shared.append("Notification permission error: \(error.localizedDescription)",
                                              level: .warning)
             } else if !granted {
-                TelemetryStore.shared.append("Notifications are turned off for JoyCon2Mac in System Settings.",
+                TelemetryStore.shared.append("Notifications are turned off for JoyCon2Mac+ in System Settings.",
                                              level: .info)
             }
         }
@@ -151,7 +151,7 @@ final class ControllerNotifier {
 
     func daemonRecovered(reason: String) {
         guard isEnabled else { return }
-        post(title: "JoyCon2Mac restarted its daemon", body: reason, identifier: "daemon.recovery")
+        post(title: "JoyCon2Mac+ restarted its daemon", body: reason, identifier: "daemon.recovery")
     }
 
     /// Forget who was connected, e.g. when the daemon stops.
