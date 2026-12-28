@@ -302,6 +302,8 @@ class DaemonBridge: ObservableObject {
     @Published private(set) var nfcNames = UserDefaults.standard.dictionary(forKey: "nfc.names") as? [String: String] ?? [:]
     // Set from the daemon's CoreBluetooth state; nil while Bluetooth is usable.
     @Published var bluetoothProblem: String?
+    // Picks which System Settings pane fixes `bluetoothProblem`.
+    var bluetoothUnauthorized = false
     // Whether the driver can add and remove virtual DualSense controllers live (driver d3+). nil = unknown yet.
     @Published var virtualPadHotplug: Bool?
 
@@ -389,6 +391,11 @@ class DaemonBridge: ObservableObject {
     private var daemonGeneration: UInt64 = 0
 
     func startDaemon() {
+        #if UI_PREVIEW
+        // Never reach the code below: it kills the installed app's daemon.
+        loadPreviewData()
+        return
+        #else
         if let daemonProcess, daemonProcess.isRunning {
             isDaemonRunning = true
             return
@@ -508,6 +515,7 @@ class DaemonBridge: ObservableObject {
         } catch {
             TelemetryStore.shared.append("Failed to start daemon: \(error)")
         }
+        #endif
     }
 
     private func startBundledDaemonApp(generation: UInt64) -> Bool {
@@ -879,7 +887,10 @@ class DaemonBridge: ObservableObject {
                 case "central.unauthorized": "JoyCon2Mac+ is not allowed to use Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth."
                 default: "Bluetooth is not available (\(detail))."
                 }
-                DispatchQueue.main.async { [weak self] in self?.bluetoothProblem = problem }
+                DispatchQueue.main.async { [weak self] in
+                    self?.bluetoothUnauthorized = phase == "central.unauthorized"
+                    self?.bluetoothProblem = problem
+                }
             }
         case "controller":
             let snapshot = buildControllerStatus(from: object)

@@ -56,7 +56,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenu()
         
         daemonBridge = DaemonBridge.shared
+        #if !UI_PREVIEW
         activateBundledDriver()
+        #endif
     }
 
     func applicationWillTerminate(_ notification: Notification) {

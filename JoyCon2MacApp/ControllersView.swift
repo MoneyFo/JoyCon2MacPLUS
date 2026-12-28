@@ -18,12 +18,12 @@ struct ControllersView: View {
                 emptyState
             } else {
                 DetailPage {
-                    PlayerOrderSection()
                     LazyVGrid(columns: columns, alignment: .leading, spacing: Layout.sectionSpacing) {
                         ForEach(controllerStore.controllers) { controller in
                             ControllerCard(controller: controller, player: player(for: controller.side))
                         }
                     }
+                    PlayerOrderSection()
                 }
             }
         }
@@ -40,6 +40,15 @@ struct ControllersView: View {
         return EmptyState(problem == nil ? "No Controllers Connected" : "Bluetooth Unavailable",
                           systemImage: problem == nil ? "dot.radiowaves.left.and.right" : "exclamationmark.triangle",
                           message: problem ?? "Hold SYNC on each Joy-Con 2.") {
+            if problem != nil {
+                Button {
+                    NSWorkspace.shared.open(URL(string: daemonBridge.bluetoothUnauthorized
+                        ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth"
+                        : "x-apple.systempreferences:com.apple.BluetoothSettings")!)
+                } label: {
+                    Label("Open Bluetooth Settings", systemImage: "gear")
+                }
+            }
             Button {
                 daemonBridge.restartDaemon()
             } label: {
@@ -124,72 +133,72 @@ struct ControllerCard: View {
         return .red
     }
 
+    // Only what a player looks for stays visible; the rest folds under Details.
     var body: some View {
         Card {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 10) {
                 Image(systemName: controller.side == "right" ? "r.circle.fill" : "l.circle.fill")
                     .font(.title)
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(Color.accentColor)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(controller.name)
-                        .font(.headline)
-                    Text(controller.macAddress)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
+                Text(controller.name)
+                    .font(.headline)
+                    .lineLimit(1)
                 Spacer()
-
                 StatusBadge(title: "Player \(player)", color: .accentColor)
+            }
+
+            HStack {
                 StatusBadge(title: controller.statusText, color: controller.statusColor)
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: batteryIcon)
+                        .foregroundStyle(hasBatteryReading ? batteryColor : .secondary)
+                    Text(batteryText)
+                        .font(.headline)
+                        .monospacedDigit()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Battery \(batteryText)")
             }
 
-            Divider()
-
-            HStack(spacing: 16) {
-                MetricTile(
-                    title: "Battery",
-                    value: hasBatteryReading ? "\(Int(batteryPercentage))%" : "Unknown",
-                    detail: validBatteryVoltageText,
-                    icon: batteryIcon,
-                    color: hasBatteryReading ? batteryColor : .secondary
-                )
-
-                MetricTile(
-                    title: "Temp",
-                    value: controllerTemperatureText,
-                    detail: batteryCurrentText,
-                    icon: "thermometer.medium",
-                    color: .orange
-                )
-            }
-
-            HStack(spacing: 16) {
-                MetricTile(
-                    title: "Packets",
-                    value: "\(controller.packetCount)",
-                    detail: controller.side.capitalized,
-                    icon: "waveform.path.ecg",
-                    color: .blue
-                )
-
-                MetricTile(
-                    title: "Mouse",
-                    value: controller.mouseMode.description,
-                    // When mouse is on, show which Joy-Con is currently
-                    // driving the pointer ("active: left/right"), plus
-                    // this side's distance so you can tell at a glance
-                    // which controller is on a surface.
-                    detail: controller.mouseMode == .off
-                        ? "Distance \(controller.mouseDistance)"
-                        : "Active: \(controller.mouseActiveSide.capitalized) · d=\(controller.mouseDistance)",
-                    icon: "computermouse",
-                    color: controller.mouseMode == .off ? .secondary : .accentColor
-                )
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 6) {
+                    detailRow("Address", controller.macAddress)
+                    detailRow("Voltage", validBatteryVoltageText)
+                    detailRow("Temperature", controllerTemperatureText)
+                    detailRow("Current", batteryCurrentText)
+                    detailRow("Packets", "\(controller.packetCount)")
+                    detailRow("Mouse", mouseText)
+                }
+                .font(.callout)
+                .monospacedDigit()
+                .padding(.top, 8)
             }
         }
+    }
+
+    private func detailRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundColor(.secondary)
+            Spacer()
+            Text(value)
+                .textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var batteryText: String {
+        hasBatteryReading ? "\(Int(batteryPercentage))%" : "Unknown"
+    }
+
+    // With mouse mode on, say which Joy-Con drives the pointer; this side's
+    // distance shows which controller is on a surface.
+    private var mouseText: String {
+        controller.mouseMode == .off
+            ? "Off · Distance \(controller.mouseDistance)"
+            : "\(controller.mouseMode.description) · Active: \(controller.mouseActiveSide.capitalized) · d=\(controller.mouseDistance)"
     }
 
     private var batteryIcon: String {
@@ -229,6 +238,25 @@ private struct PlayerOrderSection: View {
 
     var body: some View {
         Card("Player Order") {
+            Picker("Mode", selection: Binding(
+                get: { splitMode },
+                set: { enabled in
+                    splitMode = enabled
+                    daemonBridge.restartDaemon()
+                }
+            )) {
+                Text("One Player").tag(false)
+                Text("Two Players").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Text("Changing the mode restarts the daemon. Press a button on each Joy-Con to reconnect.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            Divider()
+
             Toggle("Swap Player 1 / Player 2", isOn: Binding(
                 get: { splitSwap },
                 set: { swapped in
@@ -239,7 +267,7 @@ private struct PlayerOrderSection: View {
             .disabled(!splitMode)
             .help(splitMode
                   ? "Right Joy-Con becomes player 1 and left becomes player 2"
-                  : "Only in Two Players mode (Settings → Virtual Driver)")
+                  : "Only in Two Players mode")
 
             Button {
                 daemonBridge.replugVirtualPads()
@@ -300,6 +328,9 @@ struct SystemController: Identifiable {
     let joyConLabel: String?
 
     static func current() -> [SystemController] {
+        #if UI_PREVIEW
+        return preview
+        #else
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         let matches = [kHIDUsage_GD_GamePad, kHIDUsage_GD_Joystick, kHIDUsage_GD_MultiAxisController].map {
             [kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: $0] as CFDictionary
@@ -327,42 +358,9 @@ struct SystemController: Identifiable {
             return SystemController(id: entryID, name: name, joyConLabel: label)
         }
         .sorted { $0.id < $1.id }
+        #endif
     }
 }
-private struct MetricTile: View {
-    let title: String
-    let value: String
-    let detail: String
-    let icon: String
-    let color: Color
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 24)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(value)
-                    .font(.headline)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                Text(detail)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-    }
-}
-
 #Preview {
     ControllersView()
         .environmentObject(DaemonBridge.shared)

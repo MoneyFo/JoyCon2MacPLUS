@@ -62,7 +62,6 @@ struct GamepadView: View {
                 // While the pane is hidden the key is constant, so nothing
                 // below is redrawn however busy the controller is.
                 Memo([isActivePane ? AnyHashable(controllerStore.revision) : AnyHashable(false),
-                      daemonBridge.findingLeftJoyCon, daemonBridge.findingRightJoyCon,
                       leftSLBinding, leftSRBinding, rightSLBinding, rightSRBinding,
                       captureSource?.rawValue ?? "", splitMode, splitSwap]) {
                     // body runs on every controller sample. Each section is
@@ -72,7 +71,6 @@ struct GamepadView: View {
                         if splitMode {
                             // Rail bindings, L/R and ZL/ZR are not used by the daemon's split path.
                             splitSurface
-                            findControls
                         } else {
                             Memo([leftButtons, rightButtons, leftStick.x, leftStick.y, rightStick.x, rightStick.y]) {
                                 controllerSurface
@@ -81,12 +79,6 @@ struct GamepadView: View {
 
                             Memo([leftButtons & 0x00C0, rightButtons & 0x00C000, triggerL, triggerR]) {
                                 shoulderSection
-                            }
-                            .equatable()
-
-                            Memo([leftController != nil, rightController != nil,
-                                  daemonBridge.findingLeftJoyCon, daemonBridge.findingRightJoyCon]) {
-                                findControls
                             }
                             .equatable()
 
@@ -125,7 +117,8 @@ struct GamepadView: View {
     private var emptyState: some View {
         EmptyState("No Controller Connected",
                    systemImage: "gamecontroller",
-                   message: "Connect a Joy-Con 2 to see the combined gamepad report.")
+                   message: splitMode ? "Connect a Joy-Con 2 to see each player's gamepad."
+                                      : "Connect a Joy-Con 2 to see the combined gamepad report.")
     }
 
     private var controllerSurface: some View {
@@ -166,48 +159,20 @@ struct GamepadView: View {
     // Same assignment as playerForSide() in main.mm.
     private var splitSurface: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Two Players · Joy-Con Held Sideways")
                     .font(.headline)
-                Spacer()
-                Text("Circle = Joy-Con button · caption = DualSense output")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.secondary)
+                    .help("Circle = Joy-Con button · caption = DualSense output")
+                    .accessibilityLabel("Circle: Joy-Con button. Caption: DualSense output.")
             }
-            SidewaysPadView(player: 1, isLeft: !splitSwap, controller: splitSwap ? rightController : leftController)
-            SidewaysPadView(player: 2, isLeft: splitSwap, controller: splitSwap ? leftController : rightController)
-        }
-    }
-
-    // Content-layer controls: standard bordered buttons on a card. Glass is
-    // kept for the toolbar and for controls that float over content.
-    private var findControls: some View {
-        Card(findStatusText, systemImage: "dot.radiowaves.left.and.right") {
-            HStack(spacing: 8) {
-                Button("Left") {
-                    daemonBridge.setFindJoyCon(left: true, right: false)
-                }
-                .disabled(leftController == nil)
-
-                Button("Right") {
-                    daemonBridge.setFindJoyCon(left: false, right: true)
-                }
-                .disabled(rightController == nil)
-
-                Button("Both") {
-                    daemonBridge.setFindJoyCon(left: true, right: true)
-                }
-                .disabled(leftController == nil && rightController == nil)
-
-                Button("Stop", role: .cancel) {
-                    daemonBridge.setFindJoyCon(left: false, right: false)
-                }
-                .disabled(!daemonBridge.findingLeftJoyCon && !daemonBridge.findingRightJoyCon)
+            HStack(alignment: .top, spacing: Layout.sectionSpacing) {
+                SidewaysPadView(player: 1, isLeft: !splitSwap, controller: splitSwap ? rightController : leftController)
+                    .equatable()
+                SidewaysPadView(player: 2, isLeft: splitSwap, controller: splitSwap ? leftController : rightController)
+                    .equatable()
             }
-        } content: {
-            Text("Plays a sound on the selected Joy-Con so you can locate it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -326,15 +291,6 @@ struct GamepadView: View {
                 ButtonIndicator(isPressed: leftButtons & 0x0800 != 0, label: "L3", color: .gray)
                 ButtonIndicator(isPressed: rightButtons & 0x000004 != 0, label: "R3", color: .gray)
             }
-        }
-    }
-
-    private var findStatusText: String {
-        switch (daemonBridge.findingLeftJoyCon, daemonBridge.findingRightJoyCon) {
-        case (true, true): return "Finding both Joy-Cons"
-        case (true, false): return "Finding left Joy-Con"
-        case (false, true): return "Finding right Joy-Con"
-        case (false, false): return "Find Joy-Con"
         }
     }
 
@@ -525,7 +481,7 @@ private enum RailBindingTarget: String, CaseIterable, Identifiable {
 
 /// One Joy-Con held sideways (rail up, stick on the left), drawn as the DualSense main.mm emits
 /// for it in --split mode. Masks and stick rotation are copied from the split branch there.
-private struct SidewaysPadView: View {
+private struct SidewaysPadView: View, Equatable {
     let player: Int
     let isLeft: Bool
     let controller: ControllerState?
@@ -555,12 +511,22 @@ private struct SidewaysPadView: View {
             : (0 &- controller.rightStickY, controller.rightStickX)
     }
 
+    // Redraw only when something this pad draws changes, not on every sample.
+    static func == (a: SidewaysPadView, b: SidewaysPadView) -> Bool {
+        a.player == b.player && a.isLeft == b.isLeft && a.buttons == b.buttons && a.stick == b.stick
+            && a.controller?.status == b.controller?.status
+            && a.controller?.isConnected == b.controller?.isConnected
+    }
+
     var body: some View {
-        Card("\(isLeft ? "Left" : "Right") Joy-Con → DualSense \(player)") {
-            StatusBadge(title: "Player \(player)", color: .accentColor)
+        Card("Player \(player)") {
             StatusBadge(title: controller?.statusText ?? "Disconnected",
                         color: controller?.statusColor ?? .red)
         } content: {
+            Text("\(isLeft ? "Left" : "Right") Joy-Con → DualSense \(player)")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
             VStack(spacing: 14) {
                 HStack {   // the rail, on top when held sideways
                     pressed(sl, "SL", "L1", .purple)
@@ -572,16 +538,9 @@ private struct SidewaysPadView: View {
                 .background(Color.secondary.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                HStack(alignment: .center, spacing: 20) {
-                    VStack(spacing: 8) {
-                        StickIndicator(title: "Stick → Left Stick", x: stick.x, y: stick.y, color: isLeft ? .blue : .green)
-                        pressed(l3, "L3", "Click", .gray)
-                    }
-                    Spacer()
-                    HStack(spacing: 12) {
-                        pressed(options, isLeft ? "−" : "+", "Options", .gray)
-                        pressed(ps, isLeft ? "CAP" : "HOME", "PS", .gray)
-                    }
+                HStack(alignment: .center, spacing: 8) {
+                    StickIndicator(title: "Stick → Left Stick", x: stick.x, y: stick.y,
+                                   color: isLeft ? .blue : .green, diameter: 88)
                     Spacer()
                     VStack(spacing: 2) {
                         pressed(face[1].mask, face[1].label, "△", .green)
@@ -592,8 +551,14 @@ private struct SidewaysPadView: View {
                         pressed(face[3].mask, face[3].label, "×", .blue)
                     }
                 }
+
+                HStack(spacing: 16) {
+                    pressed(l3, "L3", "Click", .gray)
+                    pressed(options, isLeft ? "−" : "+", "Options", .gray)
+                    pressed(ps, isLeft ? "CAP" : "HOME", "PS", .gray)
+                }
             }
-            .padding(18)
+            .padding(12)
             .opacity(controller?.isConnected == true ? 1 : 0.45)
             .well()
         }
@@ -668,16 +633,17 @@ private struct StickIndicator: View {
     let x: Int16
     let y: Int16
     let color: Color
+    var diameter: CGFloat = 108
 
     var body: some View {
         VStack(spacing: 8) {
             ZStack {
                 Circle()
                     .fill(color.opacity(0.14))
-                    .frame(width: 108, height: 108)
+                    .frame(width: diameter, height: diameter)
                 Circle()
                     .strokeBorder(color.opacity(0.3), lineWidth: 1)
-                    .frame(width: 108, height: 108)
+                    .frame(width: diameter, height: diameter)
                 Circle()
                     .fill(color)
                     .frame(width: 18, height: 18)
@@ -689,8 +655,8 @@ private struct StickIndicator: View {
                     // Keeping this comment because I broke this twice by
                     // negating X "to be consistent".
                     .offset(
-                        x: CGFloat(x) / 32767 * 42,
-                        y: CGFloat(y) / 32767 * 42
+                        x: CGFloat(x) / 32767 * diameter * 7 / 18,
+                        y: CGFloat(y) / 32767 * diameter * 7 / 18
                     )
             }
 

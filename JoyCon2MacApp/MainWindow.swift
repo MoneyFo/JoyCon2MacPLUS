@@ -313,6 +313,7 @@ struct MainWindow: View {
 
     private var statusSubtitle: String {
         guard daemonBridge.isDaemonRunning else { return "Daemon stopped" }
+        if daemonBridge.bluetoothProblem != nil { return "Bluetooth unavailable" }
         let count = daemonBridge.connectedControllerCount
         switch count {
         case 0: return "Scanning for controllers"
