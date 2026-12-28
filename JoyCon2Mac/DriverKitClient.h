@@ -87,7 +87,7 @@ struct JoyConHIDModeData {
 - (BOOL)postGamepadReport:(struct JoyConReportData)report;
 - (BOOL)postGamepad2Report:(struct JoyConReportData)report; // split mode: player 2 DualSense
 // NO also when the installed driver is older than this and has no motion.
-- (BOOL)postMotionReport:(struct JoyConMotionReportData)report;
+- (BOOL)postMotionReport:(struct JoyConMotionReportData)report forPlayer:(uint32_t)player;
 - (BOOL)postMouseReport:(struct JoyConMouseReportData)report;
 - (BOOL)postKeyboardReport:(struct JoyConKeyboardReportData)report;
 - (BOOL)postNFCReport:(struct JoyConNFCReportData)report;

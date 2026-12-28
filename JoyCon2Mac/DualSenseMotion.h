@@ -37,6 +37,19 @@ inline DualSenseMotion ToDualSenseMotion(const MotionData &m) {
     };
 }
 
+// Two players: a Joy-Con held sideways, stick on the left, is a pad turned a quarter about
+// its face, counterclockwise for the left one and clockwise for the right one. This is the
+// turn main.mm applies to the stick.
+inline MotionData RotateForSideways(const MotionData &m, JoyConSide side) {
+    const float turn = side == JoyConSide::Left ? 1.0f : -1.0f;
+    MotionData pad = m;
+    pad.gyroX = -turn * m.gyroY;
+    pad.gyroY = turn * m.gyroX;
+    pad.accelX = -turn * m.accelY;
+    pad.accelY = turn * m.accelX;
+    return pad;
+}
+
 // The DualSense has one motion sensor, a pair of Joy-Cons has two. The right
 // one stands for both, as in the pair of the Switch, unless the gyro source is
 // set to Left or only the left one is sending.

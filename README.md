@@ -2,10 +2,15 @@
 
 JoyCon2Mac+ is a local fork of [JoyCon2Mac](https://github.com/OZORDI/JoyCon2Mac). It adds:
 
-- **Two players (Joy-Cons sideways):** a toggle in Settings → Virtual Driver. Each Joy-Con becomes its own virtual DualSense, held sideways: the left one is player 1, the right one player 2. The right Joy-Con uses driver selector 6 and the `DualSense2DeviceProperties` personality (serial `…:12`).
-- **Xcode 27 build fixes:** deployment target 13.0, no DriverKit system header override, and the keyboard device header copy in `build_driver.sh`.
+- **Two players (Joy-Cons sideways):** a toggle in Settings → Virtual Driver. Each Joy-Con becomes its own virtual DualSense, held sideways: the left one is player 1, the right one player 2. Each has its own rumble, player LEDs and motion (turned to match the sideways grip). Mouse mode and gyro aiming are off in this mode.
+- **Hot-plug virtual pads:** a virtual DualSense exists only while its Joy-Con is connected.
+- **Player order:** swap the two players, or remove and add the virtual pads again so macOS lists them after your other controllers (Controllers page, which also lists what macOS sees).
+- **Bluetooth Unavailable** message when Bluetooth is off or not allowed.
+- The app follows the running daemon when macOS hands back the one that is quitting.
 
-The build produces `build/JoyCon2Mac+.app`. Bundle identifiers stay `local.joycon2mac.*`, so an installed driver and saved settings carry over.
+Installing this version replaces the driver: approve it in System Settings, then restart the Mac. Until then the app runs with the old driver, where two players, hot-plug and motion may not work.
+
+The build produces `build/JoyCon2Mac+.app`. Bundle identifiers stay `local.joycon2mac.*`, so saved settings carry over.
 
 The original README follows.
 

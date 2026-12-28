@@ -86,6 +86,7 @@ enum : uint32_t {
     kSelectorPlayerLED = 9,
     kSelectorCreatePad = 10,
     kSelectorDestroyPad = 11,
+    kSelectorMotion2   = 12,
 };
 
 @interface DriverKitClient ()
@@ -299,16 +300,16 @@ enum : uint32_t {
     return [self callSelector:kSelectorGamepad2 input:&report inputSize:sizeof(report) operation:"post player 2 report"];
 }
 
-- (BOOL)postMotionReport:(struct JoyConMotionReportData)report {
+- (BOOL)postMotionReport:(struct JoyConMotionReportData)report forPlayer:(uint32_t)player {
     io_connect_t connection = [self liveConnection];
     if (connection == IO_OBJECT_NULL) return NO;
     @synchronized (self) {
         if (_generationWithoutMotion == _connectionGeneration) return NO;
     }
     size_t outputSize = 0;
-    // Method selector 6 for postMotionReport
-    kern_return_t ret = IOConnectCallStructMethod(connection, 6, &report, sizeof(report), NULL, &outputSize);
-    if (ret == kIOReturnUnsupported) {
+    // Method selector 6 is player 1's motion (upstream), player 2 has its own.
+    kern_return_t ret = IOConnectCallStructMethod(connection, player == 2 ? kSelectorMotion2 : 6, &report, sizeof(report), NULL, &outputSize);
+    if (ret == kIOReturnUnsupported || ret == kIOReturnBadArgument) {
         // An older driver. The connection is fine, so this must not count as
         // a failure that reopens it.
         @synchronized (self) {

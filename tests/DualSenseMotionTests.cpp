@@ -29,6 +29,19 @@ int main() {
     Expect(ChooseDualSenseMotionSide(true, true, true) == L, "source left");
     Expect(ChooseDualSenseMotionSide(true, false, true) == R, "source left, right alone");
 
+    // Held sideways with the rail up, facing the player, each Joy-Con is a pad standing on its
+    // bottom edge. The rail is the left one's right edge (+X) and the right one's left edge (-X).
+    Expect(Is(ToDualSenseMotion(RotateForSideways({0, 0, 0, 1, 0, 0}, L)).accel, 0, 0, -8192), "sideways left: rail up");
+    Expect(Is(ToDualSenseMotion(RotateForSideways({0, 0, 0, -1, 0, 0}, R)).accel, 0, 0, -8192), "sideways right: rail up");
+    Expect(Is(ToDualSenseMotion(RotateForSideways({0, 0, 0, 0, 0, 1}, L)).accel, 0, 8192, 0), "sideways: flat stays flat");
+    // Lifting the rail pitches the pad up: around -Y of the left Joy-Con, +Y of the right one.
+    Expect(Is(ToDualSenseMotion(RotateForSideways({0, -100, 0, 0, 0, 0}, L)).gyro, 1600, 0, 0), "sideways left: pitch");
+    Expect(Is(ToDualSenseMotion(RotateForSideways({0, 100, 0, 0, 0, 0}, R)).gyro, 1600, 0, 0), "sideways right: pitch");
+    // Lowering the pad's right end rolls it: the left one's bottom end, the right one's top end.
+    Expect(Is(ToDualSenseMotion(RotateForSideways({100, 0, 0, 0, 0, 0}, L)).gyro, 0, 0, -1600), "sideways left: roll");
+    Expect(Is(ToDualSenseMotion(RotateForSideways({-100, 0, 0, 0, 0, 0}, R)).gyro, 0, 0, -1600), "sideways right: roll");
+    Expect(Is(ToDualSenseMotion(RotateForSideways({0, 0, 100, 0, 0, 0}, R)).gyro, 0, 1600, 0), "sideways: yaw unchanged");
+
     // On a table with a gyro offset: open for a moment, one report at rest, then nothing.
     MotionGate gate;
     int sent = 0, atRest = 0;

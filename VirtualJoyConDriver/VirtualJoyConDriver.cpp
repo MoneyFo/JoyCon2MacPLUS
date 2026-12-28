@@ -118,7 +118,8 @@ enum : uint64_t {
     kVirtualJoyConSelectorPlayerLEDForPlayer = 9,  // scalar in: player 1|2
     kVirtualJoyConSelectorCreateDualSense    = 10, // scalar in: player 1|2
     kVirtualJoyConSelectorDestroyDualSense   = 11, // scalar in: player 1|2
-    kVirtualJoyConSelectorCount   = 12
+    kVirtualJoyConSelectorMotion2            = 12,
+    kVirtualJoyConSelectorCount   = 13
 };
 
 enum : uint8_t {
@@ -1277,6 +1278,8 @@ struct VirtualJoyConUserClient_IVars {
     // only when they change, motion all the time.
     JoyConReportData gamepadReport;
     JoyConMotionReportData motionReport;
+    JoyConReportData gamepad2Report;
+    JoyConMotionReportData motion2Report;
     bool manualDualSense; // DualSense 1/2 only appear through CreateDualSense, in the order the daemon picks
 };
 
@@ -1314,6 +1317,8 @@ static void releaseDualSenseDevice(VirtualJoyConUserClient * self) {
 static void releaseDualSense2Device(VirtualJoyConUserClient * self) {
     if (self && self->ivars && self->ivars->dualSense2Device) {
         terminateAndReleaseDevice(self->ivars->dualSense2Device);
+        self->ivars->gamepad2Report = {};
+        self->ivars->motion2Report = {};
         ResetPlayerEffects(2);
     }
 }
@@ -1603,9 +1608,7 @@ static kern_return_t PostGamepadReport(OSObject * target, void * reference, IOUs
 
 // Goes to the DualSense device alone. The generic gamepad has no sensors, and
 // some games take each of its reports for a new press.
-static kern_return_t PostMotionReport(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
-    (void)reference;
-
+static kern_return_t PostMotion(OSObject * target, IOUserClientMethodArguments * arguments, uint32_t player) {
     VirtualJoyConUserClient * client = OSDynamicCast(VirtualJoyConUserClient, target);
     if (!client || !client->ivars || !arguments || !arguments->structureInput) {
         return kIOReturnBadArgument;
@@ -1614,14 +1617,27 @@ static kern_return_t PostMotionReport(OSObject * target, void * reference, IOUse
     if (!bytes) {
         return kIOReturnBadArgument;
     }
-    memcpy(&client->ivars->motionReport, bytes, sizeof(JoyConMotionReportData));
+    JoyConMotionReportData & motion = player == 2 ? client->ivars->motion2Report : client->ivars->motionReport;
+    memcpy(&motion, bytes, sizeof(JoyConMotionReportData));
 
-    kern_return_t ret = autoDualSenseDevice(client, 1);
-    if (ret != kIOReturnSuccess || !client->ivars->dualSenseDevice) {
+    kern_return_t ret = autoDualSenseDevice(client, player);
+    VirtualJoyConDualSenseDevice * device =
+        player == 2 ? client->ivars->dualSense2Device : client->ivars->dualSenseDevice;
+    if (ret != kIOReturnSuccess || !device) {
         return ret == kIOReturnSuccess ? kIOReturnNotAttached : ret;
     }
-    return client->ivars->dualSenseDevice->dispatchDualSenseReport(client->ivars->gamepadReport,
-                                                                   client->ivars->motionReport);
+    return device->dispatchDualSenseReport(player == 2 ? client->ivars->gamepad2Report : client->ivars->gamepadReport,
+                                           motion);
+}
+
+static kern_return_t PostMotionReport(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)reference;
+    return PostMotion(target, arguments, 1);
+}
+
+static kern_return_t PostMotion2Report(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)reference;
+    return PostMotion(target, arguments, 2);
 }
 
 static kern_return_t PostGamepad2Report(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
@@ -1640,7 +1656,8 @@ static kern_return_t PostGamepad2Report(OSObject * target, void * reference, IOU
     if (kr != kIOReturnSuccess) {
         return kr;
     }
-    return client->ivars->dualSense2Device->dispatchDualSenseReport(report, JoyConMotionReportData{});
+    client->ivars->gamepad2Report = report;
+    return client->ivars->dualSense2Device->dispatchDualSenseReport(report, client->ivars->motion2Report);
 }
 
 static kern_return_t PostMouseReport(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
@@ -1849,6 +1866,7 @@ kern_return_t VirtualJoyConUserClient::ExternalMethod(
         { CopyPlayerLEDReportForPlayer, 0, 1, 0, 0, sizeof(JoyConPlayerLEDReportData) },
         { CreateDualSense,              0, 1, 0, 0, 0 },
         { DestroyDualSense,             0, 1, 0, 0, 0 },
+        { PostMotion2Report,            0, 0, sizeof(JoyConMotionReportData), 0, 0 },
     };
 
     if (selector >= kVirtualJoyConSelectorCount) {

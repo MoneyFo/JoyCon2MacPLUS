@@ -761,7 +761,7 @@ static void applyControlCommand(NSDictionary *command) {
         if (!g_mouseEmitter) return;
         NSNumber *value = command[@"value"];
         if (![value isKindOfClass:[NSNumber class]]) return;
-        int raw = value.intValue;
+        int raw = g_splitMode ? MouseModeOff : value.intValue;   // no mouse with two players
         if (raw < 0 || raw > 3) return;
         MouseMode target = (MouseMode)raw;
         if (g_mouseEmitter.currentMode == target) {
@@ -859,8 +859,8 @@ static void applyControlCommand(NSDictionary *command) {
         if (!g_mouseEmitter) return;
         NSNumber *value = command[@"value"];
         if (![value isKindOfClass:[NSNumber class]]) return;
-        g_mouseEmitter.gyroAimingEnabled = value.boolValue;
-        emitDaemonEvent("gyroAiming", value.boolValue ? "enabled=1" : "enabled=0");
+        g_mouseEmitter.gyroAimingEnabled = value.boolValue && !g_splitMode;
+        emitDaemonEvent("gyroAiming", g_mouseEmitter.gyroAimingEnabled ? "enabled=1" : "enabled=0");
     } else if ([cmd isEqualToString:@"captureIMU"]) {
         // {"cmd":"captureIMU","path":"/abs/file","seconds":20}
         NSString *path = command[@"path"];
@@ -1153,10 +1153,11 @@ static void superviseDriverAndHeartbeat() {
     }
 }
 
-// Called for each packet; only those of the Joy-Con that stands for the pair
-// are passed on. A Joy-Con that is used as a mouse is no part of the gamepad.
+// Called for each packet. Two players: each Joy-Con moves its own DualSense. Combined: only
+// those of the Joy-Con that stands for the pair are passed on, and a Joy-Con that is used as
+// a mouse is no part of the gamepad.
 static void sendDualSenseMotion(JoyConSide side) {
-    static MotionGate gate;
+    static MotionGate gates[2];   // per player
     if (!g_driverClient || !g_mouseEmitter) {
         return;
     }
@@ -1166,13 +1167,21 @@ static void sendDualSenseMotion(JoyConSide side) {
         && ![g_mouseEmitter isSideMouseOwned:JoyConSide::Left];
     const bool rightUsable = [g_mouseEmitter copyMotion:&right timestamp:&rightTime forSide:JoyConSide::Right]
         && ![g_mouseEmitter isSideMouseOwned:JoyConSide::Right];
-    if (side != ChooseDualSenseMotionSide(g_mouseEmitter.gyroSource == GyroMouseSourceLeft, leftUsable, rightUsable)
-        || !(side == JoyConSide::Left ? leftUsable : rightUsable)) {
+    if (!(side == JoyConSide::Left ? leftUsable : rightUsable)
+        || (!g_splitMode && side != ChooseDualSenseMotionSide(g_mouseEmitter.gyroSource == GyroMouseSourceLeft,
+                                                              leftUsable, rightUsable))) {
+        return;
+    }
+    const int player = playerForSide(side);
+    if (g_manualDualSense && !g_dualSenseActive[player - 1]) {
         return;
     }
     MotionData motion = side == JoyConSide::Left ? left : right;
     const double time = side == JoyConSide::Left ? leftTime : rightTime;
-    const MotionGate::Result result = gate.update(motion, time);
+    if (g_splitMode) {
+        motion = RotateForSideways(motion, side);
+    }
+    const MotionGate::Result result = gates[player - 1].update(motion, time);
     if (result == MotionGate::kSkip) {
         return;
     }
@@ -1184,7 +1193,7 @@ static void sendDualSenseMotion(JoyConSide side) {
     memcpy(report.gyro, counts.gyro, sizeof(report.gyro));
     memcpy(report.accel, counts.accel, sizeof(report.accel));
     report.timestamp = static_cast<uint32_t>(static_cast<uint64_t>(time * 1e6));
-    [g_driverClient postMotionReport:report];
+    [g_driverClient postMotionReport:report forPlayer:(uint32_t)player];
 }
 
 static void sendSDLOnlyKeepalive() {
@@ -1609,6 +1618,7 @@ void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
             debugInputLog("[HID-TX P%d] side=%c btn=0x%05x LS=(%6d,%6d)\n",
                           player, isLeft ? 'L' : 'R', report.buttons, report.stickLX, report.stickLY);
         }
+        sendDualSenseMotion(side);
     } else if (g_enableGamepad && g_driverClient) {
         // Build the DS4/HID report using the STRIPPED side buttons/stick
         // so the virtual gamepad doesn't also see the mouse clicks and
@@ -1898,6 +1908,9 @@ int main(int argc, const char * argv[]) {
             emitDaemonEvent("driverMissing", "VirtualJoyConDriver not loaded yet; retrying every second");
         }
         g_mouseEmitter = [[MouseEmitter alloc] initWithDriverClient:g_driverClient];
+        if (g_splitMode) {
+            g_mouseEmitter.currentMode = MouseModeOff;
+        }
         if (g_jsonOutputPath) {
             [g_mouseEmitter loadGyroCalibrationFromPath:
                 [[g_jsonOutputPath stringByDeletingLastPathComponent]
