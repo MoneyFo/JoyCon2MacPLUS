@@ -26,9 +26,10 @@ struct ControllersView: View {
     }
 
     private var emptyState: some View {
-        EmptyState("No Controllers Connected",
-                   systemImage: "dot.radiowaves.left.and.right",
-                   message: "Hold SYNC on each Joy-Con 2.") {
+        let problem = daemonBridge.bluetoothProblem
+        return EmptyState(problem == nil ? "No Controllers Connected" : "Bluetooth Unavailable",
+                          systemImage: problem == nil ? "dot.radiowaves.left.and.right" : "exclamationmark.triangle",
+                          message: problem ?? "Hold SYNC on each Joy-Con 2.") {
             Button {
                 daemonBridge.restartDaemon()
             } label: {

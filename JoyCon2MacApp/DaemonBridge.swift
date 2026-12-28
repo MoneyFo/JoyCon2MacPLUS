@@ -300,6 +300,8 @@ class DaemonBridge: ObservableObject {
     @Published private(set) var nfcWrite = NFCWriteState.idle
     /// Names the user gave to cards, by UID. Kept on this Mac only.
     @Published private(set) var nfcNames = UserDefaults.standard.dictionary(forKey: "nfc.names") as? [String: String] ?? [:]
+    // Set from the daemon's CoreBluetooth state; nil while Bluetooth is usable.
+    @Published var bluetoothProblem: String?
 
     // Background queue that owns stream parsing and throttling.
     // Nothing on this queue touches @Published state directly.
@@ -851,6 +853,15 @@ class DaemonBridge: ObservableObject {
             let name = stringValue(object["name"], default: "")
             TelemetryStore.shared.append("[\(side)] \(phase)\(name.isEmpty ? "" : " \(name)")\(detail.isEmpty ? "" : " - \(detail)")",
                                          level: LogLevel.forTelemetryPhase(phase))
+            if phase.hasPrefix("central.") {
+                let problem: String? = switch phase {
+                case "central.poweredOn": nil
+                case "central.poweredOff": "Bluetooth is off. Turn it on in Control Center; scanning restarts by itself."
+                case "central.unauthorized": "JoyCon2Mac+ is not allowed to use Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth."
+                default: "Bluetooth is not available (\(detail))."
+                }
+                DispatchQueue.main.async { [weak self] in self?.bluetoothProblem = problem }
+            }
         case "controller":
             let snapshot = buildControllerStatus(from: object)
             ControllerNotifier.shared.controllerStatusChanged(side: snapshot.side,
