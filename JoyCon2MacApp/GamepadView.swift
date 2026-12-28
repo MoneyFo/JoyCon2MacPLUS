@@ -7,6 +7,8 @@ struct GamepadView: View {
     @AppStorage("railBinding.leftSR") private var leftSRBinding = RailBindingTarget.none.rawValue
     @AppStorage("railBinding.rightSL") private var rightSLBinding = RailBindingTarget.none.rawValue
     @AppStorage("railBinding.rightSR") private var rightSRBinding = RailBindingTarget.none.rawValue
+    @AppStorage("splitMode") private var splitMode = false
+    @AppStorage("splitSwap") private var splitSwap = false
     @State private var captureSource: RailButtonSource?
     @State private var captureNeedsRelease = false
     @Environment(\.isActivePane) private var isActivePane
@@ -62,38 +64,44 @@ struct GamepadView: View {
                 Memo([isActivePane ? AnyHashable(controllerStore.revision) : AnyHashable(false),
                       daemonBridge.findingLeftJoyCon, daemonBridge.findingRightJoyCon,
                       leftSLBinding, leftSRBinding, rightSLBinding, rightSRBinding,
-                      captureSource?.rawValue ?? ""]) {
+                      captureSource?.rawValue ?? "", splitMode, splitSwap]) {
                     // body runs on every controller sample. Each section is
                     // keyed on exactly what it draws, so an idle controller (or a
                     // press that only affects one section) redraws next to nothing.
                     DetailPage {
-                        Memo([leftButtons, rightButtons, leftStick.x, leftStick.y, rightStick.x, rightStick.y]) {
-                            controllerSurface
-                        }
-                        .equatable()
-
-                        Memo([leftButtons & 0x00C0, rightButtons & 0x00C000, triggerL, triggerR]) {
-                            shoulderSection
-                        }
-                        .equatable()
-
-                        Memo([leftController != nil, rightController != nil,
-                              daemonBridge.findingLeftJoyCon, daemonBridge.findingRightJoyCon]) {
+                        if splitMode {
+                            // Rail bindings, L/R and ZL/ZR are not used by the daemon's split path.
+                            splitSurface
                             findControls
-                        }
-                        .equatable()
+                        } else {
+                            Memo([leftButtons, rightButtons, leftStick.x, leftStick.y, rightStick.x, rightStick.y]) {
+                                controllerSurface
+                            }
+                            .equatable()
 
-                        Memo([leftButtons & 0x0030, rightButtons & 0x003000,
-                              leftSLBinding, leftSRBinding, rightSLBinding, rightSRBinding,
-                              captureSource?.rawValue ?? ""]) {
-                            railButtons
-                        }
-                        .equatable()
+                            Memo([leftButtons & 0x00C0, rightButtons & 0x00C000, triggerL, triggerR]) {
+                                shoulderSection
+                            }
+                            .equatable()
 
-                        Memo([leftButtons & 0x2900, rightButtons & 0x000016]) {
-                            systemButtons
+                            Memo([leftController != nil, rightController != nil,
+                                  daemonBridge.findingLeftJoyCon, daemonBridge.findingRightJoyCon]) {
+                                findControls
+                            }
+                            .equatable()
+
+                            Memo([leftButtons & 0x0030, rightButtons & 0x003000,
+                                  leftSLBinding, leftSRBinding, rightSLBinding, rightSRBinding,
+                                  captureSource?.rawValue ?? ""]) {
+                                railButtons
+                            }
+                            .equatable()
+
+                            Memo([leftButtons & 0x2900, rightButtons & 0x000016]) {
+                                systemButtons
+                            }
+                            .equatable()
                         }
-                        .equatable()
                     }
                 }
                 .equatable()
@@ -152,6 +160,22 @@ struct GamepadView: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
             .well()
+        }
+    }
+
+    // Same assignment as playerForSide() in main.mm.
+    private var splitSurface: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Two Players · Joy-Con Held Sideways")
+                    .font(.headline)
+                Spacer()
+                Text("Circle = Joy-Con button · caption = DualSense output")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            SidewaysPadView(player: 1, isLeft: !splitSwap, controller: splitSwap ? rightController : leftController)
+            SidewaysPadView(player: 2, isLeft: splitSwap, controller: splitSwap ? leftController : rightController)
         }
     }
 
@@ -496,6 +520,92 @@ private enum RailBindingTarget: String, CaseIterable, Identifiable {
         if rightButtons & 0x000010 != 0 { return .home }
         if leftButtons & 0x2000 != 0 { return .capture }
         return nil
+    }
+}
+
+/// One Joy-Con held sideways (rail up, stick on the left), drawn as the DualSense main.mm emits
+/// for it in --split mode. Masks and stick rotation are copied from the split branch there.
+private struct SidewaysPadView: View {
+    let player: Int
+    let isLeft: Bool
+    let controller: ControllerState?
+
+    private var buttons: UInt32 {
+        (isLeft ? controller?.leftButtons : controller?.rightButtons) ?? 0
+    }
+
+    // (mask, physical label) for the buttons that land west / north / east / south once turned.
+    private var face: [(mask: UInt32, label: String)] {
+        isLeft
+            ? [(0x0002, "↑"), (0x0004, "→"), (0x0001, "↓"), (0x0008, "←")]   // turned counterclockwise
+            : [(0x0400, "B"), (0x0100, "Y"), (0x0200, "X"), (0x0800, "A")]   // turned clockwise
+    }
+
+    private var sl: UInt32 { isLeft ? 0x0020 : 0x2000 }
+    private var sr: UInt32 { isLeft ? 0x0010 : 0x1000 }
+    private var options: UInt32 { isLeft ? 0x0100 : 0x0002 }
+    private var ps: UInt32 { isLeft ? 0x2000 : 0x0010 }
+    private var l3: UInt32 { isLeft ? 0x0800 : 0x0004 }
+
+    // The upright stick turned a quarter with the Joy-Con, as main.mm sends it (stickLX/LY).
+    private var stick: (x: Int16, y: Int16) {
+        guard let controller else { return (0, 0) }
+        return isLeft
+            ? (controller.leftStickY, 0 &- controller.leftStickX)
+            : (0 &- controller.rightStickY, controller.rightStickX)
+    }
+
+    var body: some View {
+        Card("\(isLeft ? "Left" : "Right") Joy-Con → DualSense \(player)") {
+            StatusBadge(title: "Player \(player)", color: .accentColor)
+            StatusBadge(title: controller?.statusText ?? "Disconnected",
+                        color: controller?.statusColor ?? .red)
+        } content: {
+            VStack(spacing: 14) {
+                HStack {   // the rail, on top when held sideways
+                    pressed(sl, "SL", "L1", .purple)
+                    Spacer()
+                    pressed(sr, "SR", "R1", .purple)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.secondary.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                HStack(alignment: .center, spacing: 20) {
+                    VStack(spacing: 8) {
+                        StickIndicator(title: "Stick → Left Stick", x: stick.x, y: stick.y, color: isLeft ? .blue : .green)
+                        pressed(l3, "L3", "Click", .gray)
+                    }
+                    Spacer()
+                    HStack(spacing: 12) {
+                        pressed(options, isLeft ? "−" : "+", "Options", .gray)
+                        pressed(ps, isLeft ? "CAP" : "HOME", "PS", .gray)
+                    }
+                    Spacer()
+                    VStack(spacing: 2) {
+                        pressed(face[1].mask, face[1].label, "△", .green)
+                        HStack(spacing: 30) {
+                            pressed(face[0].mask, face[0].label, "□", .pink)
+                            pressed(face[2].mask, face[2].label, "○", .red)
+                        }
+                        pressed(face[3].mask, face[3].label, "×", .blue)
+                    }
+                }
+            }
+            .padding(18)
+            .opacity(controller?.isConnected == true ? 1 : 0.45)
+            .well()
+        }
+    }
+
+    private func pressed(_ mask: UInt32, _ label: String, _ output: String, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            ButtonIndicator(isPressed: buttons & mask != 0, label: label, color: color)
+            Text(output)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
     }
 }
 

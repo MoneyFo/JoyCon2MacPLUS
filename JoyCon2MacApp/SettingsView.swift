@@ -105,7 +105,7 @@ struct SettingsView: View {
                         daemonBridge.restartDaemon()
                     }
                 ))
-                .help("Each Joy-Con becomes its own controller, held sideways: left is player 1, right is player 2")
+                .help("Each Joy-Con becomes its own controller, held sideways: left is player 1, right is player 2. Swap them in Controllers → Player Order.")
 
                 SettingsActionRow(
                     icon: "puzzlepiece.extension",

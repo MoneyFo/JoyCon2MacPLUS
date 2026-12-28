@@ -53,6 +53,14 @@ struct JoyConRumbleReportData {
     uint32_t sequence;
 };
 
+// Player indicator LEDs the host wrote to a virtual DualSense (output report 2).
+struct JoyConPlayerLEDReportData {
+    uint8_t playerMask; // bits 0..4 = the five player LEDs, left to right
+    uint8_t valid;      // 0 until the host has sent a player-LED update
+    uint8_t reserved[2];
+    uint32_t sequence;  // bumps on every change
+};
+
 struct JoyConHIDModeData {
     uint8_t sdlOnly;
     uint8_t reserved[3];
@@ -182,6 +190,7 @@ public:
     virtual void free() override;
 
     void setInitialSDLOnlyMode(bool enabled) LOCALONLY;
+    void setInitialManualDualSenseMode(bool enabled) LOCALONLY;
 
     virtual kern_return_t Start(IOService * provider) override;
     virtual kern_return_t Stop(IOService * provider) override;

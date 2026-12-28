@@ -110,3 +110,43 @@ BatteryData DecodeBattery(const std::vector<uint8_t>& buffer);
 
 // Analog triggers (Joy-Con 2 specific)
 std::pair<uint8_t, uint8_t> DecodeAnalogTriggers(const std::vector<uint8_t>& buffer);
+
+// Joy-Con player LEDs: byte 8 of BLEManager's 0x09 command, bits 0..3 = the four LEDs.
+// Nintendo convention: player N lights the first N LEDs (1 = 0x01, 2 = 0x03, 3 = 0x07, 4 = 0x0F).
+inline uint8_t JoyConLEDMaskForPlayer(int player) {
+    if (player < 1) return 0x01;
+    if (player > 4) player = 4;
+    return static_cast<uint8_t>((1u << player) - 1u);
+}
+
+// DualSense player LEDs (output report, 5 bits left to right) as SDL/Linux write them:
+// P1 0x04, P2 0x0A, P3 0x15, P4 0x1B. Returns 0 for "no player" (all off).
+inline int DualSensePlayerFromLEDMask(uint8_t mask) {
+    mask &= 0x1F;
+    switch (mask) {
+        case 0x00: return 0;
+        case 0x04: return 1;
+        case 0x0A: return 2;
+        case 0x15: return 3;
+        case 0x1B: return 4;
+        default: break;
+    }
+    int lit = 0;   // unknown pattern: count the lit LEDs
+    for (uint8_t m = mask; m; m &= m - 1) ++lit;
+    return lit > 4 ? 4 : lit;
+}
+
+// 0 = the host turned the LEDs off; callers keep their own default then.
+inline uint8_t JoyConLEDMaskFromDualSense(uint8_t dualSenseMask) {
+    const int player = DualSensePlayerFromLEDMask(dualSenseMask);
+    return player ? JoyConLEDMaskForPlayer(player) : 0;
+}
+
+// Joy-Con LED mask for one player given what the host wrote to DualSense 1 and 2.
+// macOS writes the "player 1" pattern (0x04) to every DualSense, so on pad 2 that pattern only
+// counts as a game's choice when pad 1 was given another player; otherwise pad 2 keeps "player 2".
+inline uint8_t JoyConLEDMaskForPad(int player, uint8_t hostMask1, uint8_t hostMask2) {
+    int hostPlayer = DualSensePlayerFromLEDMask(player == 2 ? hostMask2 : hostMask1);
+    if (player == 2 && hostPlayer == 1 && DualSensePlayerFromLEDMask(hostMask1) <= 1) hostPlayer = 0;
+    return JoyConLEDMaskForPlayer(hostPlayer ? hostPlayer : player);
+}

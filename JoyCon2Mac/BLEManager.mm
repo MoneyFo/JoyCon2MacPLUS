@@ -144,6 +144,7 @@ static CFTimeInterval BLEReconnectBackoffSeconds(NSInteger failedAttempts) {
     BOOL _findRightActive;
     NSUInteger _findPhase;
     BOOL _isShuttingDown;
+    uint8_t _sideLEDMask[2]; // [left, right]; reused at (re)connect so a Joy-Con keeps its player LED
 }
 
 - (instancetype)init {
@@ -165,6 +166,7 @@ static CFTimeInterval BLEReconnectBackoffSeconds(NSInteger failedAttempts) {
         _pendingSideWasInferredByID = [NSMutableDictionary dictionary];
         _connectingPeripheralIDs = [NSMutableSet set];
         _pendingInitializationPeripheralIDs = [NSMutableArray array];
+        _sideLEDMask[0] = _sideLEDMask[1] = 0x01;
         self.centralManager = [[CBCentralManager alloc] initWithDelegate:self queue:nil];
 
         __weak BLEManager *weakSelf = self;
@@ -1067,6 +1069,16 @@ waitsForProtocolResponse:NO
     }
 }
 
+- (void)setPlayerLED:(uint8_t)ledMask forSide:(JoyConSide)side {
+    _sideLEDMask[side == JoyConSide::Right ? 1 : 0] = ledMask;
+    for (JoyConPeripheralContext *context in _contextsByPeripheralID.allValues) {
+        if (context.side == side) {
+            context.ledMask = ledMask;
+            [self setPlayerLED:ledMask forContext:context];
+        }
+    }
+}
+
 - (void)setPlayerLED:(uint8_t)ledMask forContext:(JoyConPeripheralContext *)context {
     [self setPlayerLED:ledMask forContext:context label:@"set player LED"];
 }
@@ -1264,6 +1276,14 @@ waitsForProtocolResponse:NO
         }
         uint8_t amplitude = context.side == JoyConSide::Right ? highFrequency : lowFrequency;
         [self sendRumbleAmplitude:amplitude toContext:context];
+    }
+}
+
+- (void)setRumbleAmplitude:(uint8_t)amplitude forSide:(JoyConSide)side {
+    for (JoyConPeripheralContext *context in _contextsByPeripheralID.allValues) {
+        if (context.side == side && ![self findModeActiveForContext:context]) {
+            [self sendRumbleAmplitude:amplitude toContext:context];
+        }
     }
 }
 
@@ -1597,7 +1617,7 @@ waitsForProtocolResponse:NO
     context.peripheral = peripheral;
     context.side = side;
     context.sideWasInferred = ([self explicitSideForPeripheralName:peripheral.name] == nil);
-    context.ledMask = side == JoyConSide::Left ? 0x01 : 0x02;
+    context.ledMask = _sideLEDMask[side == JoyConSide::Right ? 1 : 0];
     context.connectedAtUptime = BLEUptimeNow();
     context.lastInputUptime = context.connectedAtUptime;
     _contextsByPeripheralID[peripheralID] = context;

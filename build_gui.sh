@@ -10,6 +10,7 @@ DAEMON="$ROOT_DIR/build/bin/joycon2mac"
 HELPER_APP="$RESOURCES_DIR/JoyCon2MacDaemon.app"
 HELPER_CONTENTS="$HELPER_APP/Contents"
 HELPER_MACOS="$HELPER_CONTENTS/MacOS"
+DEXT="$ROOT_DIR/build/xcode/Release/local.joycon2mac.driver.dext"
 APP_ENTITLEMENTS="$ROOT_DIR/JoyCon2MacApp/JoyCon2Mac.entitlements"
 
 SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}"
@@ -91,7 +92,17 @@ swiftc \
     "$ROOT_DIR"/JoyCon2MacApp/*.swift \
     -o "$MACOS_DIR/JoyCon2Mac"
 
+# Keep the already-built driver (build_driver.sh makes it): copied as-is, never re-signed,
+# so its CDHash and DriverKit entitlements stay the ones the system approved.
+if [ -d "$DEXT" ]; then
+    mkdir -p "$CONTENTS_DIR/Library/SystemExtensions"
+    ditto "$DEXT" "$CONTENTS_DIR/Library/SystemExtensions/$(basename "$DEXT")"
+else
+    echo "Warning: $DEXT not found; the app is built without the driver." >&2
+fi
+
 codesign -s "$SIGN_IDENTITY" -f "$HELPER_APP" >/dev/null
-codesign -s "$SIGN_IDENTITY" -f --deep --generate-entitlement-der --entitlements "$APP_ENTITLEMENTS" "$APP_DIR" >/dev/null
+# No --deep: it would re-sign the embedded dext.
+codesign -s "$SIGN_IDENTITY" -f --generate-entitlement-der --entitlements "$APP_ENTITLEMENTS" "$APP_DIR" >/dev/null
 
 echo "Built: $APP_DIR"

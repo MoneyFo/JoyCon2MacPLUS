@@ -85,30 +85,9 @@ cp "$DRIVER_BINARY" "$DEXT_MACOS/local.joycon2mac.driver"
 # kext version rules: ####.##.## plus an optional build-stage suffix d/a/b/f/fc
 # in the range 1-255. Four numeric components such as 2026.05.06.055604 are
 # rejected by kernelmanagerd before the dext can activate.
-BUILD_STAMP=$(/usr/bin/python3 - <<'PY'
-from datetime import datetime
-from pathlib import Path
-
-state_path = Path("build/.driver_cfversion_counter")
-state_path.parent.mkdir(parents=True, exist_ok=True)
-
-now = datetime.now()
-date_key = now.strftime("%Y%m%d")
-version_base = now.strftime("%Y.%m.%d")
-counter = 1
-
-if state_path.exists():
-    parts = state_path.read_text(encoding="utf-8").strip().split()
-    if len(parts) == 2 and parts[0] == date_key:
-        counter = int(parts[1]) + 1
-
-if counter > 255:
-    raise SystemExit("DriverKit CFBundleVersion daily build counter exceeded 255")
-
-state_path.write_text(f"{date_key} {counter}\n", encoding="utf-8")
-print(f"{version_base}d{counter}")
-PY
-)
+# Pinned, not date-counted: bump it by hand (####.##.##dN, N 1-255) for every
+# build that must replace the installed dext.
+BUILD_STAMP="2026.12.28d4"
 cat > "$DEXT_CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -91,24 +91,34 @@ struct DualSenseUSBInputReport {
     uint8_t  reserved[32];
 } __attribute__((packed));
 
+// Wire ABI shared with DriverKitClient.h (same asserts there).
+static_assert(sizeof(JoyConRumbleReportData) == 8, "rumble report ABI");
+static_assert(sizeof(JoyConPlayerLEDReportData) == 8, "player LED report ABI");
+
 static_assert(sizeof(DualSenseUSBInputReport) == 64,
               "DualSense USB input report must remain 64 bytes");
 
+// IOServiceOpen type is a bitmask; 0 and 1 keep their old meaning.
 enum : uint32_t {
-    kVirtualJoyConUserClientStandard = 0,
-    kVirtualJoyConUserClientSDLOnly  = 1
+    kVirtualJoyConUserClientStandard        = 0,
+    kVirtualJoyConUserClientSDLOnly         = 1,
+    kVirtualJoyConUserClientManualDualSense = 2  // never auto-create DualSense 1/2; the daemon calls CreateDualSense
 };
 
 enum : uint64_t {
     kVirtualJoyConSelectorGamepad = 0,
     kVirtualJoyConSelectorMouse   = 1,
     kVirtualJoyConSelectorNFC     = 2,
-    kVirtualJoyConSelectorRumble  = 3,
+    kVirtualJoyConSelectorRumble  = 3,   // player 1 only (legacy)
     kVirtualJoyConSelectorHIDMode = 4,
     kVirtualJoyConSelectorKeyboard = 5,
     kVirtualJoyConSelectorMotion  = 6,
     kVirtualJoyConSelectorGamepad2 = 7,
-    kVirtualJoyConSelectorCount   = 8
+    kVirtualJoyConSelectorRumbleForPlayer    = 8,  // scalar in: player 1|2
+    kVirtualJoyConSelectorPlayerLEDForPlayer = 9,  // scalar in: player 1|2
+    kVirtualJoyConSelectorCreateDualSense    = 10, // scalar in: player 1|2
+    kVirtualJoyConSelectorDestroyDualSense   = 11, // scalar in: player 1|2
+    kVirtualJoyConSelectorCount   = 12
 };
 
 enum : uint8_t {
@@ -117,7 +127,10 @@ enum : uint8_t {
     kDualSenseCalibrationFeatureReportId = 0x05,
     kDualSenseSerialFeatureReportId   = 0x09,
     kDualSenseFirmwareFeatureReportId = 0x20,
-    kDualSenseNeutralHat              = 0x08
+    kDualSenseNeutralHat              = 0x08,
+    kDualSenseValidFlag1Offset        = 1,
+    kDualSenseValidFlag1PlayerLEDs    = 0x10,
+    kDualSensePlayerLEDOffset         = 43
 };
 
 enum : uint32_t {
@@ -128,20 +141,53 @@ enum : uint32_t {
     kVirtualLocationDualSense2 = 0x4A433205
 };
 
-static JoyConRumbleReportData g_latestRumbleReport = {};
+// Per-player effects state, index 0 = DualSense 1, index 1 = DualSense 2.
+// shortcut: plain globals shared between the device and user-client queues (same as the old single
+// rumble global); a torn 8-byte read only delays one rumble/LED update. Add a lock if that ever matters.
+static JoyConRumbleReportData g_rumbleReports[2] = {};
+static JoyConPlayerLEDReportData g_playerLEDReports[2] = {};
 
-static void PublishRumbleReport(uint8_t lowFrequency, uint8_t highFrequency, bool force) {
-    if (!force &&
-        g_latestRumbleReport.lowFrequency == lowFrequency &&
-        g_latestRumbleReport.highFrequency == highFrequency) {
+static bool IsValidPlayer(uint64_t player) {
+    return player == 1 || player == 2;
+}
+
+static void PublishRumbleReport(uint32_t player, uint8_t lowFrequency, uint8_t highFrequency, bool force) {
+    if (!IsValidPlayer(player)) {
+        return;
+    }
+    JoyConRumbleReportData & r = g_rumbleReports[player - 1];
+    if (!force && r.lowFrequency == lowFrequency && r.highFrequency == highFrequency) {
         return;
     }
 
-    g_latestRumbleReport.lowFrequency = lowFrequency;
-    g_latestRumbleReport.highFrequency = highFrequency;
-    g_latestRumbleReport.active = (lowFrequency || highFrequency) ? 1 : 0;
-    g_latestRumbleReport.reserved = 0;
-    g_latestRumbleReport.sequence += 1;
+    r.lowFrequency = lowFrequency;
+    r.highFrequency = highFrequency;
+    r.active = (lowFrequency || highFrequency) ? 1 : 0;
+    r.reserved = 0;
+    r.sequence += 1;
+}
+
+static void PublishPlayerLEDReport(uint32_t player, uint8_t mask) {
+    if (!IsValidPlayer(player)) {
+        return;
+    }
+    JoyConPlayerLEDReportData & led = g_playerLEDReports[player - 1];
+    if (led.valid && led.playerMask == mask) {
+        return;
+    }
+    led.playerMask = mask;
+    led.valid = 1;
+    led.sequence += 1;
+}
+
+// The DualSense went away: stop its motors and forget its LEDs (sequence keeps counting).
+static void ResetPlayerEffects(uint32_t player) {
+    PublishRumbleReport(player, 0, 0, true);
+    if (IsValidPlayer(player)) {
+        g_playerLEDReports[player - 1].playerMask = 0;
+        g_playerLEDReports[player - 1].valid = 0;
+        g_playerLEDReports[player - 1].sequence += 1;
+    }
 }
 
 enum : uint32_t {
@@ -630,7 +676,8 @@ kern_return_t VirtualJoyConDriver::NewUserClient_Impl(uint32_t type, IOUserClien
         return kIOReturnUnsupported;
     }
 
-    client->setInitialSDLOnlyMode(type == kVirtualJoyConUserClientSDLOnly);
+    client->setInitialSDLOnlyMode((type & kVirtualJoyConUserClientSDLOnly) != 0);
+    client->setInitialManualDualSenseMode((type & kVirtualJoyConUserClientManualDualSense) != 0);
     *userClient = client;
     return kIOReturnSuccess;
 }
@@ -878,9 +925,20 @@ kern_return_t VirtualJoyConDualSenseDevice::setReport(IOMemoryDescriptor * repor
         return kIOReturnBadArgument;
     }
 
+    // DualSense USB output report 2 common block (47 bytes, = our descriptor's
+    // Report Count 47; same layout as SDL's DS5EffectsState_t / Linux
+    // dualsense_output_report_common), relative to effectsOffset:
+    //   +1 valid_flag1 (0x10 = player LEDs present)  +2 motor right (high)
+    //   +3 motor left (low)                           +43 player LEDs (bits 0..4, 0x20 = no fade)
+    const uint32_t player = DualSensePlayer(this);
     const uint8_t highFrequency = data[effectsOffset + 2];
     const uint8_t lowFrequency  = data[effectsOffset + 3];
-    PublishRumbleReport(lowFrequency, highFrequency, false);
+    PublishRumbleReport(player, lowFrequency, highFrequency, false);
+
+    if (dataLength > effectsOffset + kDualSensePlayerLEDOffset &&
+        (data[effectsOffset + kDualSenseValidFlag1Offset] & kDualSenseValidFlag1PlayerLEDs)) {
+        PublishPlayerLEDReport(player, data[effectsOffset + kDualSensePlayerLEDOffset] & 0x1F);
+    }
     CompleteReport(action, kIOReturnSuccess, static_cast<uint32_t>(dataLength));
     return kIOReturnSuccess;
 }
@@ -1219,10 +1277,11 @@ struct VirtualJoyConUserClient_IVars {
     // only when they change, motion all the time.
     JoyConReportData gamepadReport;
     JoyConMotionReportData motionReport;
+    bool manualDualSense; // DualSense 1/2 only appear through CreateDualSense, in the order the daemon picks
 };
 
 static kern_return_t ensureGamepadDevice(VirtualJoyConUserClient * self);
-static kern_return_t ensureDualSenseDevice(VirtualJoyConUserClient * self);
+static kern_return_t ensureDualSenseDevice(VirtualJoyConUserClient * self, uint32_t player = 1);
 static kern_return_t ensureMouseDevice(VirtualJoyConUserClient * self);
 static kern_return_t ensureKeyboardDevice(VirtualJoyConUserClient * self);
 static kern_return_t ensureAllHIDDevices(VirtualJoyConUserClient * self);
@@ -1247,12 +1306,15 @@ static void releaseGamepadDevice(VirtualJoyConUserClient * self) {
 static void releaseDualSenseDevice(VirtualJoyConUserClient * self) {
     if (self && self->ivars && self->ivars->dualSenseDevice) {
         terminateAndReleaseDevice(self->ivars->dualSenseDevice);
+        self->ivars->motionReport = {};
+        ResetPlayerEffects(1);
     }
 }
 
 static void releaseDualSense2Device(VirtualJoyConUserClient * self) {
     if (self && self->ivars && self->ivars->dualSense2Device) {
         terminateAndReleaseDevice(self->ivars->dualSense2Device);
+        ResetPlayerEffects(2);
     }
 }
 
@@ -1293,6 +1355,12 @@ void VirtualJoyConUserClient::setInitialSDLOnlyMode(bool enabled) {
     }
 }
 
+void VirtualJoyConUserClient::setInitialManualDualSenseMode(bool enabled) {
+    if (ivars) {
+        ivars->manualDualSense = enabled;
+    }
+}
+
 void VirtualJoyConUserClient::free() {
     releaseHIDDevices(this);
     IOSafeDeleteNULL(ivars, VirtualJoyConUserClient_IVars, 1);
@@ -1314,13 +1382,16 @@ kern_return_t VirtualJoyConUserClient::Start_Impl(IOService * provider) {
         Stop(provider, SUPERDISPATCH);
         return ret;
     }
-    PublishRumbleReport(0, 0, true);
-    os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient::Start ready");
+    ResetPlayerEffects(1);
+    ResetPlayerEffects(2);
+    os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient::Start ready (manual DualSense=%d)",
+           ivars ? ivars->manualDualSense : 0);
     return kIOReturnSuccess;
 }
 
 kern_return_t VirtualJoyConUserClient::Stop_Impl(IOService * provider) {
-    PublishRumbleReport(0, 0, true);
+    ResetPlayerEffects(1);
+    ResetPlayerEffects(2);
     releaseHIDDevices(this);
     return Stop(provider, SUPERDISPATCH);
 }
@@ -1352,31 +1423,51 @@ static kern_return_t ensureGamepadDevice(VirtualJoyConUserClient * self) {
     return kIOReturnSuccess;
 }
 
-static kern_return_t ensureDualSenseDevice(VirtualJoyConUserClient * self) {
-    if (!self || !self->ivars) {
+// Creates DualSense 1 or 2 if it is not there yet. Every ExternalMethod and
+// Start/Stop run on the user client's default queue, so create/destroy/post
+// never race each other on these ivars.
+static kern_return_t ensureDualSenseDevice(VirtualJoyConUserClient * self, uint32_t player) {
+    if (!self || !self->ivars || !IsValidPlayer(player)) {
         return kIOReturnBadArgument;
     }
-    if (self->ivars->dualSenseDevice != nullptr) {
+    VirtualJoyConDualSenseDevice *& slot =
+        player == 2 ? self->ivars->dualSense2Device : self->ivars->dualSenseDevice;
+    if (slot != nullptr) {
         return kIOReturnSuccess;
     }
 
+    const char * propertiesKey = player == 2 ? "DualSense2DeviceProperties" : "DualSenseDeviceProperties";
     IOService * created = nullptr;
-    kern_return_t kr = self->Create(self, "DualSenseDeviceProperties", &created);
+    kern_return_t kr = self->Create(self, propertiesKey, &created);
     if (kr != kIOReturnSuccess) {
-        os_log(OS_LOG_DEFAULT,
-               "VirtualJoyConUserClient: Create(DualSenseDeviceProperties) failed 0x%x", kr);
+        os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient: Create(%{public}s) failed 0x%x", propertiesKey, kr);
         return kr;
     }
     VirtualJoyConDualSenseDevice * dev = OSDynamicCast(VirtualJoyConDualSenseDevice, created);
     if (!dev) {
         os_log(OS_LOG_DEFAULT,
-               "VirtualJoyConUserClient: DualSense device class mismatch after Create");
-        if (created) created->release();
+               "VirtualJoyConUserClient: DualSense %u class mismatch after Create", player);
+        if (created) {
+            created->Terminate(0);
+            created->release();
+        }
         return kIOReturnUnsupported;
     }
 
-    self->ivars->dualSenseDevice = dev;
+    ResetPlayerEffects(player);
+    slot = dev;
+    os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient: DualSense %u created", player);
     return kIOReturnSuccess;
+}
+
+// In manual mode DualSense devices only come from CreateDualSense.
+static kern_return_t autoDualSenseDevice(VirtualJoyConUserClient * self, uint32_t player) {
+    if (self && self->ivars && self->ivars->manualDualSense) {
+        VirtualJoyConDualSenseDevice * dev =
+            player == 2 ? self->ivars->dualSense2Device : self->ivars->dualSenseDevice;
+        return dev ? kIOReturnSuccess : kIOReturnNotAttached;
+    }
+    return ensureDualSenseDevice(self, player);
 }
 
 static kern_return_t ensureMouseDevice(VirtualJoyConUserClient * self) {
@@ -1430,12 +1521,15 @@ static kern_return_t ensureAllHIDDevices(VirtualJoyConUserClient * self) {
     if (!self || !self->ivars) {
         return kIOReturnBadArgument;
     }
+    const bool autoDualSense = !self->ivars->manualDualSense;
     if (self->ivars->sdlOnlyMode) {
-        kern_return_t kr = ensureDualSenseDevice(self);
-        if (kr != kIOReturnSuccess) {
-            return kr;
+        if (autoDualSense) {
+            kern_return_t kr = ensureDualSenseDevice(self);
+            if (kr != kIOReturnSuccess) {
+                return kr;
+            }
         }
-        kr = ensureMouseDevice(self);
+        kern_return_t kr = ensureMouseDevice(self);
         if (kr != kIOReturnSuccess) return kr;
         return ensureKeyboardDevice(self);
     }
@@ -1444,10 +1538,12 @@ static kern_return_t ensureAllHIDDevices(VirtualJoyConUserClient * self) {
     if (kr != kIOReturnSuccess) {
         return kr;
     }
-    kr = ensureDualSenseDevice(self);
-    if (kr != kIOReturnSuccess) {
-        os_log(OS_LOG_DEFAULT,
-               "VirtualJoyConUserClient: DualSense device unavailable 0x%x", kr);
+    if (autoDualSense) {
+        kr = ensureDualSenseDevice(self);
+        if (kr != kIOReturnSuccess) {
+            os_log(OS_LOG_DEFAULT,
+                   "VirtualJoyConUserClient: DualSense device unavailable 0x%x", kr);
+        }
     }
     kr = ensureMouseDevice(self);
     if (kr != kIOReturnSuccess) return kr;
@@ -1472,7 +1568,7 @@ static kern_return_t PostGamepadReport(OSObject * target, void * reference, IOUs
     }
 
     if (client->ivars && client->ivars->sdlOnlyMode) {
-        kern_return_t dsCreate = ensureDualSenseDevice(client);
+        kern_return_t dsCreate = autoDualSenseDevice(client, 1);
         if (dsCreate != kIOReturnSuccess || !client->ivars->dualSenseDevice) {
             return dsCreate == kIOReturnSuccess ? kIOReturnNotAttached : dsCreate;
         }
@@ -1490,14 +1586,14 @@ static kern_return_t PostGamepadReport(OSObject * target, void * reference, IOUs
 
     kern_return_t primary = device->dispatchGamepadReport(report);
 
-    kern_return_t dsCreate = ensureDualSenseDevice(client);
+    kern_return_t dsCreate = autoDualSenseDevice(client, 1);
     if (dsCreate == kIOReturnSuccess && client->ivars && client->ivars->dualSenseDevice) {
         kern_return_t dsReport = client->ivars->dualSenseDevice->dispatchDualSenseReport(report, motion);
         if (dsReport != kIOReturnSuccess) {
             os_log(OS_LOG_DEFAULT,
                    "VirtualJoyConUserClient: DualSense report failed 0x%x", dsReport);
         }
-    } else if (dsCreate != kIOReturnSuccess) {
+    } else if (dsCreate != kIOReturnSuccess && dsCreate != kIOReturnNotAttached) {
         os_log(OS_LOG_DEFAULT,
                "VirtualJoyConUserClient: DualSense device missing during report 0x%x", dsCreate);
     }
@@ -1520,7 +1616,7 @@ static kern_return_t PostMotionReport(OSObject * target, void * reference, IOUse
     }
     memcpy(&client->ivars->motionReport, bytes, sizeof(JoyConMotionReportData));
 
-    kern_return_t ret = ensureDualSenseDevice(client);
+    kern_return_t ret = autoDualSenseDevice(client, 1);
     if (ret != kIOReturnSuccess || !client->ivars->dualSenseDevice) {
         return ret == kIOReturnSuccess ? kIOReturnNotAttached : ret;
     }
@@ -1540,18 +1636,9 @@ static kern_return_t PostGamepad2Report(OSObject * target, void * reference, IOU
     JoyConReportData report = {};
     memcpy(&report, bytes, sizeof(report));
 
-    if (!client->ivars->dualSense2Device) {
-        IOService * created = nullptr;
-        kern_return_t kr = client->Create(client, "DualSense2DeviceProperties", &created);
-        if (kr != kIOReturnSuccess) {
-            os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient: Create(DualSense2DeviceProperties) failed 0x%x", kr);
-            return kr;
-        }
-        client->ivars->dualSense2Device = OSDynamicCast(VirtualJoyConDualSenseDevice, created);
-        if (!client->ivars->dualSense2Device) {
-            if (created) created->release();
-            return kIOReturnUnsupported;
-        }
+    kern_return_t kr = autoDualSenseDevice(client, 2);
+    if (kr != kIOReturnSuccess) {
+        return kr;
     }
     return client->ivars->dualSense2Device->dispatchDualSenseReport(report, JoyConMotionReportData{});
 }
@@ -1617,25 +1704,77 @@ static kern_return_t PostNFCReport(OSObject * target, void * reference, IOUserCl
     return device->dispatchNFCReport(report);
 }
 
-static kern_return_t CopyRumbleReport(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
-    (void)target;
-    (void)reference;
-
+static kern_return_t CopyStructureOutput(IOUserClientMethodArguments * arguments, const void * bytes, size_t size) {
     if (!arguments) {
         return kIOReturnBadArgument;
     }
-
     if (arguments->structureOutputDescriptor) {
-        return CopyBytesToDescriptor(arguments->structureOutputDescriptor,
-                                     &g_latestRumbleReport,
-                                     sizeof(g_latestRumbleReport));
+        return CopyBytesToDescriptor(arguments->structureOutputDescriptor, bytes, size);
     }
+    arguments->structureOutput = OSData::withBytes(bytes, size);
+    return arguments->structureOutput ? kIOReturnSuccess : kIOReturnNoMemory;
+}
 
-    arguments->structureOutput = OSData::withBytes(&g_latestRumbleReport,
-                                                   sizeof(g_latestRumbleReport));
-    if (!arguments->structureOutput) {
-        return kIOReturnNoMemory;
+// Scalar input 0 = player (1|2); the dispatch table already checks there is exactly one.
+static bool ScalarPlayer(IOUserClientMethodArguments * arguments, uint32_t * player) {
+    if (!arguments || !arguments->scalarInput || arguments->scalarInputCount < 1 ||
+        !IsValidPlayer(arguments->scalarInput[0])) {
+        return false;
     }
+    *player = static_cast<uint32_t>(arguments->scalarInput[0]);
+    return true;
+}
+
+static kern_return_t CopyRumbleReport(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)target;
+    (void)reference;
+    return CopyStructureOutput(arguments, &g_rumbleReports[0], sizeof(g_rumbleReports[0]));
+}
+
+static kern_return_t CopyRumbleReportForPlayer(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)target;
+    (void)reference;
+    uint32_t player = 0;
+    if (!ScalarPlayer(arguments, &player)) {
+        return kIOReturnBadArgument;
+    }
+    return CopyStructureOutput(arguments, &g_rumbleReports[player - 1], sizeof(g_rumbleReports[0]));
+}
+
+static kern_return_t CopyPlayerLEDReportForPlayer(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)target;
+    (void)reference;
+    uint32_t player = 0;
+    if (!ScalarPlayer(arguments, &player)) {
+        return kIOReturnBadArgument;
+    }
+    return CopyStructureOutput(arguments, &g_playerLEDReports[player - 1], sizeof(g_playerLEDReports[0]));
+}
+
+static kern_return_t CreateDualSense(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)reference;
+    VirtualJoyConUserClient * client = OSDynamicCast(VirtualJoyConUserClient, target);
+    uint32_t player = 0;
+    if (!client || !client->ivars || !ScalarPlayer(arguments, &player)) {
+        return kIOReturnBadArgument;
+    }
+    return ensureDualSenseDevice(client, player);
+}
+
+static kern_return_t DestroyDualSense(OSObject * target, void * reference, IOUserClientMethodArguments * arguments) {
+    (void)reference;
+    VirtualJoyConUserClient * client = OSDynamicCast(VirtualJoyConUserClient, target);
+    uint32_t player = 0;
+    if (!client || !client->ivars || !ScalarPlayer(arguments, &player)) {
+        return kIOReturnBadArgument;
+    }
+    // Idempotent: destroying a missing DualSense succeeds.
+    if (player == 2) {
+        releaseDualSense2Device(client);
+    } else {
+        releaseDualSenseDevice(client);
+    }
+    os_log(OS_LOG_DEFAULT, "VirtualJoyConUserClient: DualSense %u destroyed", player);
     return kIOReturnSuccess;
 }
 
@@ -1657,9 +1796,12 @@ static kern_return_t SetHIDMode(OSObject * target, void * reference, IOUserClien
     const bool sdlOnly = mode.sdlOnly != 0;
     client->ivars->sdlOnlyMode = sdlOnly;
 
-    kern_return_t kr = ensureDualSenseDevice(client);
-    if (kr != kIOReturnSuccess) {
-        return kr;
+    kern_return_t kr = kIOReturnSuccess;
+    if (!client->ivars->manualDualSense) {
+        kr = ensureDualSenseDevice(client);
+        if (kr != kIOReturnSuccess) {
+            return kr;
+        }
     }
 
     if (sdlOnly) {
@@ -1703,6 +1845,10 @@ kern_return_t VirtualJoyConUserClient::ExternalMethod(
         { PostKeyboardReport,0, 0, sizeof(JoyConKeyboardReportData), 0, 0 },
         { PostMotionReport,  0, 0, sizeof(JoyConMotionReportData),   0, 0 },
         { PostGamepad2Report,0, 0, sizeof(JoyConReportData),      0, 0 },
+        { CopyRumbleReportForPlayer,    0, 1, 0, 0, sizeof(JoyConRumbleReportData) },
+        { CopyPlayerLEDReportForPlayer, 0, 1, 0, 0, sizeof(JoyConPlayerLEDReportData) },
+        { CreateDualSense,              0, 1, 0, 0, 0 },
+        { DestroyDualSense,             0, 1, 0, 0, 0 },
     };
 
     if (selector >= kVirtualJoyConSelectorCount) {

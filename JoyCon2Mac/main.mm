@@ -56,6 +56,13 @@ static bool g_emitJSON = false;
 static bool g_enableGamepad = true;
 static bool g_sdlOnlyMode = false;
 static bool g_splitMode = false;    // --split: each Joy-Con held sideways is its own controller
+static bool g_splitSwap = false;    // --split-swap / setSplitSwap: the right Joy-Con is player 1
+// Newer driver: DualSense 1/2 only exist while their Joy-Con is connected, and each has
+// its own rumble and player LEDs. Read from the client on every (re)connection.
+static bool g_manualDualSense = false;
+static bool g_sideConnected[2] = {};   // [left, right]
+static bool g_dualSenseActive[2] = {}; // [player 1, player 2], manual mode only
+static bool g_replugPending = false;
 static bool g_debugInput = false;   // targeted dpad + right-stick trace, opt-in
                                     // with --debug-input to avoid routine disk I/O.
 static FILE *g_debugInputFile = nullptr;    // mirrors trace lines to a file you can tail
@@ -82,15 +89,18 @@ static NSString *g_controlFilePath = nil;
 static unsigned long long g_controlFileOffset = 0;
 static dispatch_source_t g_controlFileTimer = nullptr;
 static dispatch_source_t g_rumblePollTimer = nullptr;
-static uint32_t g_lastRumbleSequence = 0;
-static JoyConReportData g_lastGamepadReport = {};
+static uint32_t g_lastRumbleSequences[2] = {};   // per player
+static uint32_t g_lastLEDSequences[2] = {};      // per player
+static uint8_t g_hostLEDMask[2] = {};            // DualSense LED bits the host wrote, per player (0 = none)
+static uint8_t g_shownLED[2] = {0xFF, 0xFF};     // Joy-Con LED mask last sent, per side
+static JoyConReportData g_lastGamepadReport = {};   // player 1, resent by the SDL-only keepalive
 static bool g_haveLastGamepadReport = false;
-// Set whenever the driver may not hold the current gamepad state (first
-// report, a failed post, or a reopened driver connection), so the next packet
-// is sent even if nothing changed.
-static bool g_gamepadResendNeeded = true;
 static NSUInteger g_lastDriverGeneration = 0;
 static uint64_t g_heartbeatTicks = 0;
+static JoyConReportData g_lastGamepad2Report = {};  // player 2 (split)
+static bool g_haveLastGamepad2Report = false;
+static JoyConReportData g_lastSent[2] = {};         // per player, so unchanged reports are not resent
+static bool g_lastSentValid[2] = {};
 static bool g_findLeftActive = false;
 static bool g_findRightActive = false;
 static CFAbsoluteTime g_findShakeStartLeft = 0;
@@ -260,14 +270,201 @@ static std::string jsonEscape(const char *value) {
     return output;
 }
 
-void onJoyConStatus(JoyConSide side, const char *status, const char *message, const char *name) {
-    if (status && std::strcmp(status, "disconnected") == 0 && g_mouseEmitter) {
-        // Drop any held or toggled activation, but keep aiming switched on.
-        // This used to turn gyro aiming off whenever either Joy-Con dropped,
-        // even the one that was not the gyro source.
-        @synchronized (g_mouseEmitter) {
-            [g_mouseEmitter clearGyroActivationState];
+void emitDaemonEvent(const char *status, const char *detail);
+static void applySDLOnlyMode(bool enabled);
+
+static int sideIndex(JoyConSide side) { return side == JoyConSide::Right ? 1 : 0; }
+
+// Combined mode is always player 1. Split: left = player 1, right = player 2, unless swapped.
+static int playerForSide(JoyConSide side) {
+    if (!g_splitMode) return 1;
+    return ((side == JoyConSide::Right) != g_splitSwap) ? 2 : 1;
+}
+
+static JoyConSide sideForPlayer(int player) {
+    return ((player == 2) != g_splitSwap) ? JoyConSide::Right : JoyConSide::Left;
+}
+
+static JoyConReportData neutralReport() {
+    JoyConReportData report;
+    memset(&report, 0, sizeof(report));   // compared with memcmp, padding included
+    report.dpad = 8;
+    return report;
+}
+
+// Remembers and sends one player's report, skipping repeats unless forced. Returns true when sent.
+static bool postPlayerReport(int player, const JoyConReportData &report, bool force = false) {
+    const int i = player - 1;
+    if (player == 1) {
+        g_lastGamepadReport = report;
+        g_haveLastGamepadReport = true;
+    } else {
+        g_lastGamepad2Report = report;
+        g_haveLastGamepad2Report = true;
+    }
+    if (!g_driverClient || !g_enableGamepad) return false;
+    // Manual mode: no DualSense, nothing to post (player 1 still feeds the generic gamepad outside SDL-only).
+    if (g_manualDualSense && !g_dualSenseActive[i] && (player == 2 || g_sdlOnlyMode)) return false;
+    const bool changed = memcmp(&report, &g_lastSent[i], sizeof(report)) != 0;
+    if (!force && g_lastSentValid[i] && !changed) return false;
+    g_lastSent[i] = report;
+    // Only what the driver took counts as sent, so a failed post is retried.
+    g_lastSentValid[i] = player == 1 ? [g_driverClient postGamepadReport:report]
+                                     : [g_driverClient postGamepad2Report:report];
+    if (changed) [g_driverClient declareUserActivity];
+    return true;
+}
+
+static void sendNeutral(int player) {
+    if (player == 2 && !g_haveLastGamepad2Report) return;   // the old driver would create DualSense 2 for it
+    postPlayerReport(player, neutralReport(), true);
+}
+
+// The driver refused to create a pad: reopen it the old way, DualSense 1 auto-created.
+static void fallbackToAutoDualSense(const char *reason) {
+    std::cout << "[Driver] Hot-plug unavailable (" << reason << "); back to auto DualSense" << std::endl;
+    g_manualDualSense = false;
+    g_dualSenseActive[0] = g_dualSenseActive[1] = false;
+    g_lastSentValid[0] = g_lastSentValid[1] = false;
+    [g_driverClient stop];
+    if ([g_driverClient startWithSDLOnlyMode:g_sdlOnlyMode ? YES : NO autoCreateDualSense:YES]) {
+        applySDLOnlyMode(g_sdlOnlyMode);
+    }
+    emitDaemonEvent("driverMode", [[NSString stringWithFormat:@"hotplug=0 reason=%s", reason] UTF8String]);
+}
+
+// Manual mode: DualSense N exists only while the Joy-Con playing it is connected.
+// Created in player order, so macOS enumerates player 1 before player 2.
+static void syncVirtualPads() {
+    if (!g_manualDualSense || g_replugPending || !g_enableGamepad || !g_driverClient.isRunning) return;
+    const bool anyConnected = g_sideConnected[0] || g_sideConnected[1];
+    for (int player = 1; player <= 2; ++player) {
+        const int i = player - 1;
+        const bool want = g_splitMode ? g_sideConnected[sideIndex(sideForPlayer(player))]
+                                      : (player == 1 && anyConnected);
+        if (want && !g_dualSenseActive[i]) {
+            if (![g_driverClient createDualSenseForPlayer:(uint32_t)player]) {
+                fallbackToAutoDualSense("createDualSense failed");
+                return;
+            }
+            g_dualSenseActive[i] = true;
+            g_lastSentValid[i] = false;   // the new device gets the next report even if unchanged
+            emitDaemonEvent("virtualPad", [[NSString stringWithFormat:@"created=%d", player] UTF8String]);
+        } else if (!want && g_dualSenseActive[i]) {
+            sendNeutral(player);
+            [g_driverClient destroyDualSenseForPlayer:(uint32_t)player];
+            g_dualSenseActive[i] = false;
+            emitDaemonEvent("virtualPad", [[NSString stringWithFormat:@"destroyed=%d", player] UTF8String]);
         }
+    }
+}
+
+// Player LED on each Joy-Con: the one the game wrote to its DualSense, else the player number.
+// Combined mode shows player 1 on both. Mouse mode owns the LEDs while it is on (not in split).
+static void applyPlayerLEDs(bool force) {
+    if (!g_bleManager) return;
+    if (!g_splitMode && g_mouseEmitter && g_mouseEmitter.currentMode != MouseModeOff) return;
+    for (JoyConSide side : {JoyConSide::Left, JoyConSide::Right}) {
+        const int player = playerForSide(side);
+        const uint8_t mask = JoyConLEDMaskForPad(player, g_hostLEDMask[0], g_hostLEDMask[1]);
+        if (force || g_shownLED[sideIndex(side)] != mask) {
+            g_shownLED[sideIndex(side)] = mask;
+            [g_bleManager setPlayerLED:mask forSide:side];
+            const uint8_t host = g_hostLEDMask[player - 1];
+            emitDaemonEvent("playerLED", [[NSString stringWithFormat:@"side=%s player=%d mask=0x%02X host=0x%02X source=%s",
+                                           side == JoyConSide::Right ? "right" : "left", player, mask, host,
+                                           mask == JoyConLEDMaskForPlayer(player) ? "player" : "host"] UTF8String]);
+        }
+    }
+}
+
+static void showMouseModeLED(MouseMode mode, uint8_t ledPattern) {
+    if (g_splitMode || mode == MouseModeOff) {
+        applyPlayerLEDs(true);
+    } else if (g_bleManager) {
+        [g_bleManager setPlayerLED:ledPattern];
+    }
+}
+
+static void emitPlayerOrder() {
+    emitDaemonEvent("playerOrder", [[NSString stringWithFormat:@"split=%d swap=%d left=%d right=%d hotplug=%d",
+                                     g_splitMode, g_splitSwap,
+                                     playerForSide(JoyConSide::Left), playerForSide(JoyConSide::Right),
+                                     g_manualDualSense] UTF8String]);
+}
+
+static void applySplitSwap(bool swap) {
+    if (swap == g_splitSwap) {
+        emitPlayerOrder();
+        return;
+    }
+    if (g_splitMode) {
+        // Release everything on both slots before the Joy-Cons trade places.
+        sendNeutral(1);
+        sendNeutral(2);
+        if (g_bleManager) [g_bleManager setRumbleLowFrequency:0 highFrequency:0];
+    }
+    g_splitSwap = swap;
+    g_lastSentValid[0] = g_lastSentValid[1] = false;
+    syncVirtualPads();
+    applyPlayerLEDs(false);
+    emitPlayerOrder();
+    std::cout << "[Control] Split swap " << (swap ? "ON" : "OFF") << std::endl;
+}
+
+// Destroys the active DualSense devices and recreates them (player 1 first) so macOS
+// enumerates them after controllers plugged in meanwhile. Bluetooth stays connected.
+static void replugVirtualPads() {
+    if (!g_manualDualSense) {
+        emitDaemonEvent("replug", "applied=0 reason=driver-without-hotplug");
+        return;
+    }
+    if (g_replugPending) return;
+    for (int player = 1; player <= 2; ++player) {
+        if (!g_dualSenseActive[player - 1]) continue;
+        sendNeutral(player);
+        [g_driverClient destroyDualSenseForPlayer:(uint32_t)player];
+        g_dualSenseActive[player - 1] = false;
+    }
+    g_replugPending = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        g_replugPending = false;
+        syncVirtualPads();
+        applyPlayerLEDs(false);
+        emitDaemonEvent("replug", "applied=1");
+    });
+}
+
+static void markSideConnected(JoyConSide side) {
+    if (g_sideConnected[sideIndex(side)]) return;
+    g_sideConnected[sideIndex(side)] = true;
+    syncVirtualPads();
+}
+
+void onJoyConStatus(JoyConSide side, const char *status, const char *message, const char *name) {
+    if (status && std::strcmp(status, "ready") == 0) {
+        markSideConnected(side);
+    }
+    if (status && std::strcmp(status, "disconnected") == 0) {
+        if (g_mouseEmitter) {
+            // Drop any held or toggled activation, but keep aiming switched on.
+            @synchronized (g_mouseEmitter) {
+                [g_mouseEmitter clearGyroActivationState];
+            }
+        }
+        g_sideConnected[sideIndex(side)] = false;
+        // Forget the gone half so the other Joy-Con's next combined report doesn't hold its buttons.
+        if (side == JoyConSide::Left) {
+            g_state.leftButtons = 0;
+            g_state.leftStick = {0, 0, 0, 0};
+            g_state.triggerL = 0;
+        } else {
+            g_state.rightButtons = 0;
+            g_state.rightStick = {0, 0, 0, 0};
+            g_state.triggerR = 0;
+        }
+        sendNeutral(playerForSide(side));
+        syncVirtualPads();
     }
     if (!g_emitJSON) {
         return;
@@ -399,9 +596,7 @@ void toggleMouseMode() {
     }
     std::cout << "[Mouse Mode] " << modeName << std::endl;
 
-    if (g_bleManager) {
-        [g_bleManager setPlayerLED:ledPattern];
-    }
+    showMouseModeLED(g_mouseEmitter.currentMode, ledPattern);
 }
 
 static void applySDLOnlyMode(bool enabled) {
@@ -582,9 +777,7 @@ static void applyControlCommand(NSDictionary *command) {
             case MouseModeSlow:   modeName = "SLOW";   ledPattern = 0x08; break;
             default: break;
         }
-        if (g_bleManager) {
-            [g_bleManager setPlayerLED:ledPattern];
-        }
+        showMouseModeLED(target, ledPattern);
         emitDaemonEvent("mouseMode",
                         [[NSString stringWithFormat:@"applied=%s (%d)", modeName, raw] UTF8String]);
         std::cout << "[Control] Mouse mode set to " << modeName << std::endl;
@@ -723,7 +916,7 @@ static void applyControlCommand(NSDictionary *command) {
                           GetStickDeadzone(), GetStickSensitivity()] UTF8String]);
     } else if ([cmd isEqualToString:@"calibrateSticks"]) {
         ResetStickCalibration();
-        g_gamepadResendNeeded = true;
+        g_lastSentValid[0] = g_lastSentValid[1] = false;
         emitDaemonEvent("stickCalibration", "Recentering: leave both sticks untouched for a moment");
     } else if ([cmd isEqualToString:@"setAutoReconnect"]) {
         NSNumber *value = command[@"value"];
@@ -733,6 +926,12 @@ static void applyControlCommand(NSDictionary *command) {
         NSNumber *value = command[@"value"];
         if (![value isKindOfClass:[NSNumber class]]) return;
         applySDLOnlyMode(value.boolValue);
+    } else if ([cmd isEqualToString:@"setSplitSwap"]) {
+        NSNumber *value = command[@"value"];
+        if (![value isKindOfClass:[NSNumber class]]) return;
+        applySplitSwap(value.boolValue);
+    } else if ([cmd isEqualToString:@"replugVirtualPads"]) {
+        replugVirtualPads();
     } else if ([cmd isEqualToString:@"setFindJoyCon"]) {
         NSNumber *left = command[@"left"];
         NSNumber *right = command[@"right"];
@@ -868,22 +1067,52 @@ static void startControlFilePolling(NSString *path) {
     emitDaemonEvent("controlFile", [[NSString stringWithFormat:@"path=%@", path] UTF8String]);
 }
 
+// Rumble and player LEDs the host wrote to each DualSense. Split mode routes each player's
+// rumble to its own Joy-Con; the old driver only has the shared report (selector 3).
 static void pollRumbleReport() {
     if (!g_driverClient || !g_bleManager) {
         return;
     }
 
-    JoyConRumbleReportData report = {};
-    if (![g_driverClient copyLatestRumbleReport:&report]) {
-        return;
-    }
-    if (report.sequence == g_lastRumbleSequence) {
-        return;
+    const int players = (g_splitMode && g_manualDualSense) ? 2 : 1;
+    for (int player = 1; player <= players; ++player) {
+        JoyConRumbleReportData report = {};
+        bool ok = g_manualDualSense && [g_driverClient copyRumbleReport:&report forPlayer:(uint32_t)player];
+        if (!ok && player == 1) {
+            ok = [g_driverClient copyLatestRumbleReport:&report];
+        }
+        if (!ok || report.sequence == g_lastRumbleSequences[player - 1]) {
+            continue;
+        }
+        g_lastRumbleSequences[player - 1] = report.sequence;
+        if (players == 2) {
+            [g_bleManager setRumbleAmplitude:std::max(report.lowFrequency, report.highFrequency)
+                                     forSide:sideForPlayer(player)];
+        } else {
+            [g_bleManager setRumbleLowFrequency:report.lowFrequency
+                                  highFrequency:report.highFrequency];
+        }
     }
 
-    g_lastRumbleSequence = report.sequence;
-    [g_bleManager setRumbleLowFrequency:report.lowFrequency
-                          highFrequency:report.highFrequency];
+    if (!g_manualDualSense) {
+        return;
+    }
+    bool ledChanged = false;
+    for (int player = 1; player <= (g_splitMode ? 2 : 1); ++player) {
+        JoyConPlayerLEDReportData led = {};
+        if (![g_driverClient copyPlayerLEDReport:&led forPlayer:(uint32_t)player] ||
+            led.sequence == g_lastLEDSequences[player - 1]) {
+            continue;
+        }
+        g_lastLEDSequences[player - 1] = led.sequence;
+        g_hostLEDMask[player - 1] = led.valid ? led.playerMask : 0;
+        emitDaemonEvent("hostLED", [[NSString stringWithFormat:@"player=%d mask=0x%02X valid=%d",
+                                     player, led.playerMask, led.valid] UTF8String]);
+        ledChanged = true;
+    }
+    if (ledChanged) {
+        applyPlayerLEDs(false);
+    }
 }
 
 // Runs on the 60 Hz timer. Notices a driver connection that came up late or
@@ -895,10 +1124,21 @@ static void superviseDriverAndHeartbeat() {
         if (generation != g_lastDriverGeneration) {
             const bool firstConnection = (g_lastDriverGeneration == 0);
             g_lastDriverGeneration = generation;
-            g_gamepadResendNeeded = true;
+            // A new connection has none of our pads and fresh effect counters.
+            g_manualDualSense = g_driverClient.hasPlayerSelectors;
+            g_dualSenseActive[0] = g_dualSenseActive[1] = false;
+            g_lastSentValid[0] = g_lastSentValid[1] = false;
+            for (int i = 0; i < 2; ++i) {
+                g_lastRumbleSequences[i] = g_lastLEDSequences[i] = 0;
+                g_hostLEDMask[i] = 0;
+            }
             emitDaemonEvent("driverReady",
                             firstConnection ? "Connected to VirtualJoyConDriver"
                                             : "Reconnected to VirtualJoyConDriver");
+            emitDaemonEvent("driverMode", g_manualDualSense ? "hotplug=1" : "hotplug=0 reason=old-driver");
+            syncVirtualPads();
+            applyPlayerLEDs(false);
+            emitPlayerOrder();
         }
     }
 
@@ -948,10 +1188,15 @@ static void sendDualSenseMotion(JoyConSide side) {
 }
 
 static void sendSDLOnlyKeepalive() {
-    if (!g_sdlOnlyMode || !g_enableGamepad || !g_driverClient || !g_haveLastGamepadReport) {
+    if (!g_sdlOnlyMode || !g_enableGamepad || !g_driverClient) {
         return;
     }
-    [g_driverClient postGamepadReport:g_lastGamepadReport];
+    if (g_haveLastGamepadReport) {
+        postPlayerReport(1, g_lastGamepadReport, true);
+    }
+    if (g_splitMode && g_haveLastGamepad2Report) {
+        postPlayerReport(2, g_lastGamepad2Report, true);
+    }
 }
 
 static void startRumblePolling() {
@@ -1181,6 +1426,7 @@ static void printJSONState(const std::vector<uint8_t>& buffer, JoyConSide side, 
 void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
     capturePacketIfActive(buffer, side);
     g_state.packetCount++;
+    markSideConnected(side);   // a packet proves the link even if "ready" was missed
     g_state.lastSide = side;
     g_state.isLeftJoyCon = (side == JoyConSide::Left);
     
@@ -1270,7 +1516,8 @@ void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
     // joycon2cpp: only the Right Joy-Con / Joy-Con 2 has a Chat (C) button,
     // and that button is the *only* trigger for mouse mode. On the left
     // Joy-Con we do nothing here — Capture remains a normal gamepad button.
-    if (side == JoyConSide::Right
+    // Not in split mode: there C is player 2's button, and mouse mode would take the pad away.
+    if (side == JoyConSide::Right && !g_splitMode
         && (!g_mouseEmitter || g_mouseEmitter.pointerMethod == PointerMethodOptical)) {
         static bool wasChatPressed = false;
         bool chatPressed = (sideButtons & 0x000040) != 0;
@@ -1357,19 +1604,10 @@ void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
         report.stickLX = isLeft ? up.y : (int16_t)-up.y;
         report.stickLY = isLeft ? (int16_t)-up.x : up.x;
 
-        static JoyConReportData lastSent[2] = {};
-        static bool sent[2] = {};
-        JoyConReportData &last = lastSent[isLeft ? 0 : 1];
-        if (!sent[isLeft ? 0 : 1] || memcmp(&report, &last, sizeof(report)) != 0) {
-            last = report;
-            sent[isLeft ? 0 : 1] = true;
-            if (isLeft) {
-                g_lastGamepadReport = report;   // the SDL-only keepalive resends player 1
-                g_haveLastGamepadReport = true;
-                [g_driverClient postGamepadReport:report];
-            } else {
-                [g_driverClient postGamepad2Report:report];
-            }
+        const int player = playerForSide(side);
+        if (postPlayerReport(player, report) && g_debugInput) {
+            debugInputLog("[HID-TX P%d] side=%c btn=0x%05x LS=(%6d,%6d)\n",
+                          player, isLeft ? 'L' : 'R', report.buttons, report.stickLX, report.stickLY);
         }
     } else if (g_enableGamepad && g_driverClient) {
         // Build the DS4/HID report using the STRIPPED side buttons/stick
@@ -1418,6 +1656,7 @@ void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
         bool right = leftButtonsForReport & 0x0004;
 
         struct JoyConReportData report;
+        memset(&report, 0, sizeof(report));   // postPlayerReport compares with memcmp
         report.buttons = [DriverKitClient convertButtonsToHID:leftButtonsForReport
                                                  rightButtons:rightButtonsForReport
                                                        dpadUp:up
@@ -1431,40 +1670,13 @@ void onJoyConData(const std::vector<uint8_t>& buffer, JoyConSide side) {
         report.stickRY = rightStickForReport.y;
         report.triggerL = triggerLForReport;
         report.triggerR = triggerRForReport;
-        g_lastGamepadReport = report;
-        g_haveLastGamepadReport = true;
 
         // Only send a new HID report when something actually changed.
         // Without this gate we fire ~132 reports/sec (66 Hz per side),
         // and some games interpret each report-with-button-set as a new
         // press event rather than a held state — causing R1/ZR/face
         // buttons to appear to fire repeatedly while held.
-        static JoyConReportData lastSentReport = {};
-        bool inputChanged =
-               report.buttons  != lastSentReport.buttons
-            || report.dpad     != lastSentReport.dpad
-            || report.stickLX  != lastSentReport.stickLX
-            || report.stickLY  != lastSentReport.stickLY
-            || report.stickRX  != lastSentReport.stickRX
-            || report.stickRY  != lastSentReport.stickRY
-            || report.triggerL != lastSentReport.triggerL
-            || report.triggerR != lastSentReport.triggerR;
-        bool reportChanged = inputChanged || g_gamepadResendNeeded;
-
-        if (reportChanged) {
-            // Only remember the report as sent if the driver took it. A
-            // failed post used to be recorded as sent, so a button could
-            // stay stuck (or never register) until the state changed again.
-            if ([g_driverClient postGamepadReport:report]) {
-                lastSentReport = report;
-                g_gamepadResendNeeded = false;
-            } else {
-                g_gamepadResendNeeded = true;
-            }
-            if (inputChanged) {
-                [g_driverClient declareUserActivity];
-            }
-        }
+        const bool reportChanged = postPlayerReport(1, report);
 
         if (reportChanged) {
             traceRightStickTransmit(g_state.packetCount, side, report);
@@ -1636,6 +1848,7 @@ int main(int argc, const char * argv[]) {
             else if (arg == "--no-debug-input") g_debugInput = false;
             else if (arg == "--sdl-only") g_sdlOnlyMode = true;
             else if (arg == "--split") g_splitMode = true;
+            else if (arg == "--split-swap") g_splitSwap = true;
         }
 
         signal(SIGPIPE, SIG_IGN);
@@ -1675,8 +1888,9 @@ int main(int argc, const char * argv[]) {
         
         // Initialize DriverKit client
         g_driverClient = [[DriverKitClient alloc] init];
-        if ([g_driverClient startWithSDLOnlyMode:g_sdlOnlyMode ? YES : NO]) {
-            std::cout << "✓ Connected to DriverKit Extension\n";
+        if ([g_driverClient startWithSDLOnlyMode:g_sdlOnlyMode ? YES : NO autoCreateDualSense:NO]) {
+            std::cout << "✓ Connected to DriverKit Extension (hot-plug DualSense: "
+                      << (g_driverClient.hasPlayerSelectors ? "yes" : "no, restart the Mac to load the new driver") << ")\n";
             applySDLOnlyMode(g_sdlOnlyMode);
             // "driverReady" is emitted by superviseDriverAndHeartbeat().
         } else {
@@ -1705,6 +1919,8 @@ int main(int argc, const char * argv[]) {
         [bleManager setStatusCallback:onJoyConStatus];
         [bleManager setTelemetryCallback:onJoyConTelemetry];
         [bleManager setNFCCallback:onJoyConNFCEvent];
+        applyPlayerLEDs(true);   // stores each side's LED for when it connects
+        emitPlayerOrder();
         startRumblePolling();
         installShutdownHandler(SIGTERM);
         installShutdownHandler(SIGINT);

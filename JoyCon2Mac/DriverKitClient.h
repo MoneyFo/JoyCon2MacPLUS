@@ -50,6 +50,13 @@ struct JoyConRumbleReportData {
     uint32_t sequence;
 };
 
+struct JoyConPlayerLEDReportData {
+    uint8_t playerMask; // bits 0..4 = the five player LEDs, left to right
+    uint8_t valid;      // 0 until the host has sent a player-LED update
+    uint8_t reserved[2];
+    uint32_t sequence;  // bumps on every change
+};
+
 struct JoyConHIDModeData {
     uint8_t sdlOnly;
     uint8_t reserved[3];
@@ -61,7 +68,14 @@ struct JoyConHIDModeData {
 
 - (BOOL)start;
 - (BOOL)startWithSDLOnlyMode:(BOOL)enabled;
+// autoCreateDualSense:NO opens the driver without any DualSense; they only appear via
+// createDualSenseForPlayer:, so macOS sees them in the order the daemon creates them.
+- (BOOL)startWithSDLOnlyMode:(BOOL)enabled autoCreateDualSense:(BOOL)autoCreate;
 - (void)stop;
+
+// YES while the connection is in manual DualSense mode: the daemon creates and destroys
+// the pads and may call the per-player methods below.
+@property (nonatomic, assign, readonly) BOOL hasPlayerSelectors;
 
 // Bumped each time the user client is (re)opened. A change means the driver
 // has lost whatever state it was last sent.
@@ -81,7 +95,13 @@ struct JoyConHIDModeData {
 // Tells macOS a person is using the Mac (wakes the display, resets the idle
 // timer). Rate-limited internally; safe to call per input event.
 - (void)declareUserActivity;
-- (BOOL)copyLatestRumbleReport:(struct JoyConRumbleReportData *)report;
+- (BOOL)copyLatestRumbleReport:(struct JoyConRumbleReportData *)report; // player 1 (legacy selector 3)
+
+// player is 1 or 2. Creating an existing DualSense or destroying a missing one returns YES.
+- (BOOL)createDualSenseForPlayer:(uint32_t)player;
+- (BOOL)destroyDualSenseForPlayer:(uint32_t)player;
+- (BOOL)copyRumbleReport:(struct JoyConRumbleReportData *)report forPlayer:(uint32_t)player;
+- (BOOL)copyPlayerLEDReport:(struct JoyConPlayerLEDReportData *)report forPlayer:(uint32_t)player;
 - (BOOL)setSDLOnlyMode:(BOOL)enabled;
 
 // Helper: Convert button state to HID format

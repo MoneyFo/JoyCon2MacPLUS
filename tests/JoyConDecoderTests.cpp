@@ -153,9 +153,36 @@ void TestGyroScale() {
     Expect(std::fabs(kGyroLegacyScaleRatio - 8.138) < 0.001, "legacy ratio is ~8.14");
 }
 
+void TestDualSenseLEDToJoyCon() {
+    Expect(JoyConLEDMaskForPlayer(1) == 0x01, "player 1 lights LED 1");
+    Expect(JoyConLEDMaskForPlayer(2) == 0x03, "player 2 lights LEDs 1-2");
+    Expect(JoyConLEDMaskForPlayer(4) == 0x0F, "player 4 lights all four LEDs");
+    Expect(JoyConLEDMaskForPlayer(7) == 0x0F, "players above 4 clamp to four LEDs");
+
+    Expect(JoyConLEDMaskFromDualSense(0x04) == 0x01, "DualSense P1 pattern");
+    Expect(JoyConLEDMaskFromDualSense(0x0A) == 0x03, "DualSense P2 pattern");
+    Expect(JoyConLEDMaskFromDualSense(0x15) == 0x07, "DualSense P3 pattern");
+    Expect(JoyConLEDMaskFromDualSense(0x1B) == 0x0F, "DualSense P4 pattern");
+    Expect(JoyConLEDMaskFromDualSense(0x24) == 0x01, "fade bit 0x20 is ignored");
+    Expect(JoyConLEDMaskFromDualSense(0x00) == 0x00, "LEDs off keeps the caller default");
+    Expect(JoyConLEDMaskFromDualSense(0x01) == 0x01, "unknown pattern counts lit LEDs");
+    Expect(JoyConLEDMaskFromDualSense(0x1F) == 0x0F, "five LEDs clamp to four");
+
+    Expect(JoyConLEDMaskForPad(1, 0x00, 0x00) == 0x01, "no host LEDs: pad 1 shows player 1");
+    Expect(JoyConLEDMaskForPad(2, 0x00, 0x00) == 0x03, "no host LEDs: pad 2 shows player 2");
+    Expect(JoyConLEDMaskForPad(2, 0x04, 0x04) == 0x03, "macOS default 0x04 on both pads keeps pad 2 at player 2");
+    Expect(JoyConLEDMaskForPad(2, 0x00, 0x04) == 0x03, "macOS default on pad 2 alone keeps player 2");
+    Expect(JoyConLEDMaskForPad(1, 0x04, 0x04) == 0x01, "macOS default on pad 1 shows player 1");
+    Expect(JoyConLEDMaskForPad(2, 0x0A, 0x04) == 0x01, "game swaps players: pad 2 follows the host");
+    Expect(JoyConLEDMaskForPad(1, 0x0A, 0x04) == 0x03, "game swaps players: pad 1 follows the host");
+    Expect(JoyConLEDMaskForPad(2, 0x04, 0x15) == 0x07, "game gives pad 2 player 3");
+    Expect(JoyConLEDMaskForPad(2, 0x04, 0x0A) == 0x03, "game gives pad 2 player 2");
+}
+
 } // namespace
 
 int main() {
+    TestDualSenseLEDToJoyCon();
     TestCommonReportBatteryLayout();
     TestUnavailableCurrentAndPositiveTemperature();
     TestBatteryPercentageAnchors();

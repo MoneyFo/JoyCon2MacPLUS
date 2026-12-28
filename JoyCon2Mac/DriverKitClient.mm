@@ -4,6 +4,10 @@
 #include <time.h>
 #include <string.h>
 
+// Wire ABI shared with VirtualJoyConDriver.iig (same asserts in the driver).
+static_assert(sizeof(struct JoyConRumbleReportData) == 8, "rumble report ABI");
+static_assert(sizeof(struct JoyConPlayerLEDReportData) == 8, "player LED report ABI");
+
 static BOOL servicePropertyEquals(io_service_t service, CFStringRef key, CFStringRef expected) {
     if (service == IO_OBJECT_NULL) return NO;
 
@@ -75,16 +79,27 @@ static const int kFailuresBeforeReconnect = 3;
 static const CFTimeInterval kReconnectIntervalSeconds = 1.0;
 static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
 
+// Per-player selectors (VirtualJoyConDriver.cpp), each taking the player as its only scalar.
+enum : uint32_t {
+    kSelectorGamepad2  = 7,
+    kSelectorRumble    = 8,
+    kSelectorPlayerLED = 9,
+    kSelectorCreatePad = 10,
+    kSelectorDestroyPad = 11,
+};
+
 @interface DriverKitClient ()
 @property (nonatomic, assign) io_service_t service;
 @property (nonatomic, assign) io_connect_t connection;
 @property (nonatomic, assign) BOOL isRunning;
 @property (nonatomic, assign) NSUInteger connectionGeneration;
+@property (nonatomic, assign) BOOL hasPlayerSelectors;
 @end
 
 @implementation DriverKitClient {
     BOOL _wantsConnection;
     BOOL _sdlOnly;
+    BOOL _autoDualSense;
     int _consecutiveFailures;
     CFTimeInterval _lastConnectAttempt;
     CFTimeInterval _lastUserActivity;
@@ -115,11 +130,16 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
 }
 
 - (BOOL)startWithSDLOnlyMode:(BOOL)enabled {
+    return [self startWithSDLOnlyMode:enabled autoCreateDualSense:YES];
+}
+
+- (BOOL)startWithSDLOnlyMode:(BOOL)enabled autoCreateDualSense:(BOOL)autoCreate {
     @synchronized (self) {
         // Remember the intent even if the dext is not there yet (it can lose
         // the race at login). Every later post retries the connection.
         _wantsConnection = YES;
         _sdlOnly = enabled;
+        _autoDualSense = autoCreate;
         if (_isRunning) return YES;
         _lastConnectAttempt = DriverUptimeNow();
         return [self openConnectionLocked];
@@ -133,9 +153,28 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
         return NO;
     }
 
+    // Bit 0 = SDL-only, bit 1 = manual DualSense (driver kVirtualJoyConUserClient*).
+    const uint32_t autoType = _sdlOnly ? 1u : 0u;
     io_connect_t connection = IO_OBJECT_NULL;
-    uint32_t type = _sdlOnly ? 1 : 0;
-    kern_return_t ret = IOServiceOpen(service, mach_task_self(), type, &connection);
+    kern_return_t ret = KERN_FAILURE;
+    BOOL playerSelectors = NO;
+    if (!_autoDualSense) {
+        // An older driver ignores the manual bit and lacks the per-player selectors:
+        // probe one, else reopen the old way.
+        ret = IOServiceOpen(service, mach_task_self(), autoType | 2u, &connection);
+        if (ret == KERN_SUCCESS) {
+            const uint64_t player = 1;
+            struct JoyConPlayerLEDReportData probe = {};
+            size_t probeSize = sizeof(probe);
+            playerSelectors = IOConnectCallMethod(connection, kSelectorPlayerLED, &player, 1, NULL, 0,
+                                                  NULL, NULL, &probe, &probeSize) == KERN_SUCCESS
+                && probeSize == sizeof(probe);
+            if (!playerSelectors) IOServiceClose(connection);
+        }
+    }
+    if (!playerSelectors) {
+        ret = IOServiceOpen(service, mach_task_self(), autoType, &connection);
+    }
     if (ret != KERN_SUCCESS) {
         NSLog(@"[DriverKitClient] ✗ Failed to open connection: 0x%x", ret);
         IOObjectRelease(service);
@@ -145,10 +184,11 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
     _service = service;
     _connection = connection;
     _isRunning = YES;
+    _hasPlayerSelectors = playerSelectors;
     _consecutiveFailures = 0;
     _connectionGeneration += 1;
-    NSLog(@"[DriverKitClient] ✓ Connected to VirtualJoyConDriver (SDL-only=%d, generation=%lu)",
-          _sdlOnly, (unsigned long)_connectionGeneration);
+    NSLog(@"[DriverKitClient] ✓ Connected to VirtualJoyConDriver (SDL-only=%d, manual DualSense=%d, generation=%lu)",
+          _sdlOnly, playerSelectors, (unsigned long)_connectionGeneration);
     return YES;
 }
 
@@ -201,6 +241,11 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
             _consecutiveFailures = 0;
             return YES;
         }
+        // The driver answered: no such pad yet, or it is older than the daemon.
+        // The connection is fine, so reopening it would only destroy the pads.
+        if (ret == kIOReturnNotAttached || ret == kIOReturnBadArgument) {
+            return NO;
+        }
         if (connection != _connection) {
             return NO;   // already replaced by another thread
         }
@@ -251,8 +296,7 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
 }
 
 - (BOOL)postGamepad2Report:(struct JoyConReportData)report {
-    // Method selector 7: the split-mode player 2 DualSense
-    return [self callSelector:7 input:&report inputSize:sizeof(report) operation:"post player 2 report"];
+    return [self callSelector:kSelectorGamepad2 input:&report inputSize:sizeof(report) operation:"post player 2 report"];
 }
 
 - (BOOL)postMotionReport:(struct JoyConMotionReportData)report {
@@ -307,6 +351,41 @@ static const CFTimeInterval kUserActivityIntervalSeconds = 2.0;
         return NO;
     }
     return outputSize == sizeof(*report);
+}
+
+- (BOOL)callPlayerSelector:(uint32_t)selector player:(uint32_t)player output:(void *)output size:(size_t)size {
+    if (player != 1 && player != 2) return NO;
+    const io_connect_t connection = [self liveConnection];
+    if (connection == IO_OBJECT_NULL) return NO;
+
+    uint64_t scalar = player;
+    size_t outputSize = size;
+    kern_return_t ret = IOConnectCallMethod(connection, selector, &scalar, 1, NULL, 0,
+                                            NULL, NULL, output, output ? &outputSize : NULL);
+    if (ret != KERN_SUCCESS || outputSize != size) {
+        static int errorCount = 0;
+        if (errorCount++ % 120 == 0) {
+            NSLog(@"[DriverKitClient] Selector %u for player %u failed: 0x%x size=%zu", selector, player, ret, outputSize);
+        }
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)createDualSenseForPlayer:(uint32_t)player {
+    return [self callPlayerSelector:kSelectorCreatePad player:player output:NULL size:0];
+}
+
+- (BOOL)destroyDualSenseForPlayer:(uint32_t)player {
+    return [self callPlayerSelector:kSelectorDestroyPad player:player output:NULL size:0];
+}
+
+- (BOOL)copyRumbleReport:(struct JoyConRumbleReportData *)report forPlayer:(uint32_t)player {
+    return report && [self callPlayerSelector:kSelectorRumble player:player output:report size:sizeof(*report)];
+}
+
+- (BOOL)copyPlayerLEDReport:(struct JoyConPlayerLEDReportData *)report forPlayer:(uint32_t)player {
+    return report && [self callPlayerSelector:kSelectorPlayerLED player:player output:report size:sizeof(*report)];
 }
 
 - (BOOL)setSDLOnlyMode:(BOOL)enabled {

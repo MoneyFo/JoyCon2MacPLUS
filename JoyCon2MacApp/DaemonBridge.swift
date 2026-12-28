@@ -302,6 +302,8 @@ class DaemonBridge: ObservableObject {
     @Published private(set) var nfcNames = UserDefaults.standard.dictionary(forKey: "nfc.names") as? [String: String] ?? [:]
     // Set from the daemon's CoreBluetooth state; nil while Bluetooth is usable.
     @Published var bluetoothProblem: String?
+    // Whether the driver can add and remove virtual DualSense controllers live (driver d3+). nil = unknown yet.
+    @Published var virtualPadHotplug: Bool?
 
     // Background queue that owns stream parsing and throttling.
     // Nothing on this queue touches @Published state directly.
@@ -451,6 +453,9 @@ class DaemonBridge: ObservableObject {
         if UserDefaults.standard.bool(forKey: "splitMode") {
             processArguments.append("--split")
         }
+        if UserDefaults.standard.bool(forKey: "splitSwap") {
+            processArguments.append("--split-swap")
+        }
         process.arguments = processArguments
         process.standardOutput = pipe
         process.standardError = pipe
@@ -583,6 +588,9 @@ class DaemonBridge: ObservableObject {
             }
             if UserDefaults.standard.bool(forKey: "splitMode") {
                 arguments.append("--split")
+            }
+            if UserDefaults.standard.bool(forKey: "splitSwap") {
+                arguments.append("--split-swap")
             }
             configuration.arguments = arguments
 
@@ -848,6 +856,7 @@ class DaemonBridge: ObservableObject {
                 if status == "started" { self?.isDaemonRunning = true }
                 else if status == "exiting" { self?.isDaemonRunning = false }
                 else if status == "findJoyCon" { self?.applyFindStatus(detail) }
+                else if status == "driverMode" { self?.virtualPadHotplug = detail.hasPrefix("hotplug=1") }
                 else if status == "controlFile" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         self?.sendStoredRailBindings()
@@ -1475,6 +1484,14 @@ class DaemonBridge: ObservableObject {
 
     func setSDLOnlyMode(_ enabled: Bool) {
         sendControlCommand(["cmd": "setSDLOnlyMode", "value": enabled ? 1 : 0])
+    }
+
+    func setSplitSwap(_ swapped: Bool) {
+        sendControlCommand(["cmd": "setSplitSwap", "value": swapped ? 1 : 0])
+    }
+
+    func replugVirtualPads() {
+        sendControlCommand(["cmd": "replugVirtualPads"])
     }
 
     func setFindJoyCon(left: Bool, right: Bool) {

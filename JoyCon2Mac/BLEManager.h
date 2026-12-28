@@ -35,9 +35,11 @@ using JoyConNFCCallback = std::function<void(const NFCReader::Event &)>;
 // Command sending
 - (void)sendCommand:(NSData *)commandData;
 - (void)initializeIMU;
-- (void)setPlayerLED:(uint8_t)ledMask;
+- (void)setPlayerLED:(uint8_t)ledMask;                               // every Joy-Con (mouse-mode LEDs)
+- (void)setPlayerLED:(uint8_t)ledMask forSide:(JoyConSide)side;     // one side; also used at its next connect
 - (void)sendPairingVibration;
 - (void)setRumbleLowFrequency:(uint8_t)lowFrequency highFrequency:(uint8_t)highFrequency;
+- (void)setRumbleAmplitude:(uint8_t)amplitude forSide:(JoyConSide)side; // split mode: one DualSense per Joy-Con
 - (void)setFindModeLeft:(BOOL)leftActive right:(BOOL)rightActive;
 - (void)sendPairingPersistenceCommands;
 
