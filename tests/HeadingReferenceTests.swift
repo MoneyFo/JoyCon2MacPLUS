@@ -46,6 +46,13 @@ enum HeadingReferenceTests {
         check(abs(p.shownYaw(pose(yaw: 80))) < 0.2, "held still at 10 degrees recenters")
 
         p = Player()
+        p.play(0.1) { _ in pose(yaw: 70) }
+        p.play(1.2) { _ in pose(yaw: 80) }
+        check(p.reference.isSettling, "recentering asks for more reports")
+        p.play(6) { _ in pose(yaw: 80) }
+        check(!p.reference.isSettling, "and stops asking once straight")
+
+        p = Player()
         p.play(0.1) { _ in pose(yaw: 0) }
         p.play(10) { _ in pose(yaw: 20) }
         check(abs(p.shownYaw(pose(yaw: 20)) - 20) < 0.001, "held still at 20 degrees stays turned")
@@ -73,6 +80,16 @@ enum HeadingReferenceTests {
         p.reference.reset()
         p.play(0.1) { _ in pose(yaw: -40) }
         check(abs(p.shownYaw(pose(yaw: -40))) < 0.001, "double-click sets straight ahead")
+
+        // The Controllers page only lets the Joy-Con lean a little.
+        let limit = Double.pi / 9
+        func shown(_ degrees: Double) -> Double {
+            let q = JoyConPose.restrained(pose(yaw: degrees), limit: limit)
+            return remainder(2 * atan2(q.imag.z, q.real), 2 * .pi) * 180 / .pi
+        }
+        check(abs(shown(0)) < 1e-6 && abs(shown(2) - 2) < 0.05, "small turns show one for one")
+        check(abs(shown(90) - 20) < 0.2 && abs(shown(-90) + 20) < 0.2, "a big turn stops at the limit")
+        check(abs(shown(179.9)) < 0.2 && abs(shown(180.1)) < 0.2, "no jump when turned right round")
 
         print(failures == 0 ? "HeadingReference tests passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)

@@ -93,16 +93,24 @@ struct GyroView: View {
         }
     }
 
-    // Tracked orientations, nil while that Joy-Con is not sending motion.
     private var leftOrientation: simd_quatd? {
-        guard let c = leftController, c.isConnected else { return nil }
-        return c.orientation.map { simd_quatd(vector: $0) }
+        leftController?.pose(invertRightAxes: invertRightAxes)
     }
     private var rightOrientation: simd_quatd? {
-        guard let c = rightController, c.isConnected, let vector = c.orientation else { return nil }
-        let q = simd_quatd(vector: vector)
-        // Negating Y and Z is a half turn of the body frame about X.
-        return invertRightAxes ? q * simd_quatd(ix: 1, iy: 0, iz: 0, r: 0) : q
+        rightController?.pose(invertRightAxes: invertRightAxes)
+    }
+
+    // What the angle readouts show, for the picked source.
+    private var shownOrientation: simd_quatd? {
+        let l = leftOrientation.map(HeadingReference.left.apply)
+        let r = rightOrientation.map(HeadingReference.right.apply)
+        switch gyroSource {
+        case .left: return l
+        case .right: return r
+        case .fused:
+            if let l, let r { return simd_slerp(l, r, 0.5) }
+            return l ?? r
+        }
     }
 
     private func combineSamples(_ left: IMUSample, _ right: IMUSample) -> IMUSample? {
@@ -149,7 +157,8 @@ struct GyroView: View {
     }
 
     private var orientationSection: some View {
-        Card("3D Orientation") {
+        let angles = shownOrientation.map(JoyConPose.angles)
+        return Card("Orientation") {
             Picker("Source", selection: $gyroSource) {
                 ForEach(GyroSource.allCases) { src in
                     Text(src.rawValue).tag(src)
@@ -159,9 +168,21 @@ struct GyroView: View {
             .labelsHidden()
             .frame(width: 220)
         } content: {
-            JoyConOrientationView(left: leftOrientation, right: rightOrientation, source: gyroSource)
-
-            Text("Source: \(gyroSource.rawValue) · pitch and roll come from gravity, yaw from the gyro. Yaw recenters when held still near straight ahead.")
+            HStack {
+                angleReadout(label: "Pitch", value: angles?.pitch ?? 0)
+                angleReadout(label: "Roll", value: angles?.roll ?? 0)
+                angleReadout(label: "Yaw", value: angles?.yaw ?? 0)
+                // The view recenters by itself only near straight ahead; this is
+                // for when yaw has drifted further than that.
+                Button {
+                    HeadingReference.recenterJoyCon()
+                } label: {
+                    Label("Recenter", systemImage: "scope")
+                }
+                .glassButton()
+                .help("Make the direction the Joy-Con is pointing now straight ahead (yaw 0)")
+            }
+            Text("Pitch and roll come from gravity, yaw from the gyro. Yaw recenters when held still near straight ahead.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -298,108 +319,40 @@ struct MotionBar: View {
     }
 }
 
-// MARK: - Joy-Con 3D visualiser
+// MARK: - Orientation
 
-struct JoyConOrientationView: View {
-    let left: simd_quatd?
-    let right: simd_quatd?
-    let source: GyroSource
-
-    @Environment(\.isActivePane) private var isActivePane
-    @State private var leftReference = HeadingReference()
-    @State private var rightReference = HeadingReference()
-
-    private var orientation: simd_quatd? {
-        let l = left.map(leftReference.apply)
-        let r = right.map(rightReference.apply)
-        switch source {
-        case .left: return l
-        case .right: return r
-        case .fused:
-            if let l, let r { return simd_slerp(l, r, 0.5) }
-            return l ?? r
-        }
-    }
-
-    private func recenter() {
-        leftReference.reset()
-        rightReference.reset()
-    }
-
-    var body: some View {
-        let angles = orientation.map(JoyConPose.angles)
-        // The model is content. The readouts and Recenter float above it, so
-        // they are the one place in this pane that earns Liquid Glass: the
-        // rotating model passes underneath and shows through.
-        ZStack(alignment: .bottom) {
-            // The double-click is on this layer rather than the whole panel: a
-            // button inside it would wait out the double-click interval first.
-            ZStack {
-                Color.clear
-                if let orientation {
-                    JoyConModelView(orientation: orientation)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2, perform: recenter)
-
-            GlassGroup(spacing: 12) {
-                HStack(spacing: 12) {
-                    HStack(spacing: 14) {
-                        angleReadout(label: "Pitch", value: angles?.pitch ?? 0, color: .red)
-                        angleReadout(label: "Roll", value: angles?.roll ?? 0, color: .green)
-                        angleReadout(label: "Yaw", value: angles?.yaw ?? 0, color: .blue)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .floatingGlass()
-
-                    Spacer()
-
-                    // The view recenters by itself only near straight ahead;
-                    // this is for when yaw has drifted further than that.
-                    Button {
-                        recenter()
-                    } label: {
-                        Label("Recenter", systemImage: "scope")
-                    }
-                    .glassButton()
-                    .controlSize(.large)
-                    .help("Make the direction the Joy-Con is pointing now straight ahead (yaw 0)")
-                }
-            }
-            .padding(12)
-        }
-        .frame(height: 320)
-        .well()
-        .clipShape(RoundedRectangle(cornerRadius: Layout.wellRadius, style: .continuous))
-        // Panes stay alive once opened, so onAppear would run only the first
-        // time. While hidden this view gets no reports.
-        .onChange(of: isActivePane) { if $0 { recenter() } }
-        // Uses the value passed in: this form of onChange runs with the view as
-        // it was before the change, where `left` and `right` are still nil when
-        // a Joy-Con first sends data.
-        .onChange(of: left) { leftReference.update($0, at: ProcessInfo.processInfo.systemUptime) }
-        .onChange(of: right) { rightReference.update($0, at: ProcessInfo.processInfo.systemUptime) }
-    }
-
-    private func angleReadout(label: String, value: Double, color: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text(label)
-                .foregroundStyle(.secondary)
-            Text(String(format: "%+.0f°", value))
+private extension GyroView {
+    func angleReadout(label: String, value: Double) -> some View {
+        VStack(spacing: 2) {
+            Text(String(format: "%+.0f\u{00B0}", value))
+                .font(.title3.weight(.bold))
                 .monospacedDigit()
-                .frame(minWidth: 38, alignment: .trailing)
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
-        .font(.callout)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 
-#Preview {
-    GyroView()
-        .environmentObject(DaemonBridge.shared.controllerStore)
-        .frame(width: 800, height: 600)
+extension ControllerState {
+    /// Orientation from the daemon, nil while this Joy-Con sends no motion.
+    func pose(invertRightAxes: Bool) -> simd_quatd? {
+        guard isConnected, let vector = orientation else { return nil }
+        let q = simd_quatd(vector: vector)
+        // Negating Y and Z is a half turn of the body frame about X.
+        return side == "right" && invertRightAxes ? q * simd_quatd(ix: 1, iy: 0, iz: 0, r: 0) : q
+    }
+}
+
+extension HeadingReference {
+    // Shared by the Joy-Con on the stage and the Gyro page's readouts.
+    static let left = HeadingReference()
+    static let right = HeadingReference()
+
+    static func recenterJoyCon() {
+        left.reset()
+        right.reset()
+    }
 }

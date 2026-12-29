@@ -9,6 +9,7 @@ struct GamepadView: View {
     @AppStorage("railBinding.rightSR") private var rightSRBinding = RailBindingTarget.none.rawValue
     @AppStorage("splitMode") private var splitMode = false
     @AppStorage("splitSwap") private var splitSwap = false
+    @AppStorage("joycon.colorway") private var colorwayName = JoyConColorway.launch.rawValue
     @State private var captureSource: RailButtonSource?
     @State private var captureNeedsRelease = false
     @Environment(\.isActivePane) private var isActivePane
@@ -63,36 +64,14 @@ struct GamepadView: View {
                 // below is redrawn however busy the controller is.
                 Memo([isActivePane ? AnyHashable(controllerStore.revision) : AnyHashable(false),
                       leftSLBinding, leftSRBinding, rightSLBinding, rightSRBinding,
-                      captureSource?.rawValue ?? "", splitMode, splitSwap]) {
-                    // body runs on every controller sample. Each section is
-                    // keyed on exactly what it draws, so an idle controller (or a
-                    // press that only affects one section) redraws next to nothing.
+                      captureSource?.rawValue ?? "", splitMode, splitSwap, colorwayName]) {
+                    // Each Joy-Con is equatable, so only the one that changed is redrawn.
                     DetailPage {
                         if splitMode {
                             // Rail bindings, L/R and ZL/ZR are not used by the daemon's split path.
                             splitSurface
                         } else {
-                            Memo([leftButtons, rightButtons, leftStick.x, leftStick.y, rightStick.x, rightStick.y]) {
-                                controllerSurface
-                            }
-                            .equatable()
-
-                            Memo([leftButtons & 0x00C0, rightButtons & 0x00C000, triggerL, triggerR]) {
-                                shoulderSection
-                            }
-                            .equatable()
-
-                            Memo([leftButtons & 0x0030, rightButtons & 0x003000,
-                                  leftSLBinding, leftSRBinding, rightSLBinding, rightSRBinding,
-                                  captureSource?.rawValue ?? ""]) {
-                                railButtons
-                            }
-                            .equatable()
-
-                            Memo([leftButtons & 0x2900, rightButtons & 0x000016]) {
-                                systemButtons
-                            }
-                            .equatable()
+                            handheld
                         }
                     }
                 }
@@ -121,176 +100,121 @@ struct GamepadView: View {
                                       : "Connect a Joy-Con 2 to see the combined gamepad report.")
     }
 
-    private var controllerSurface: some View {
-        Card("Combined Output") {
-            PacketSummary()
-        } content: {
-            HStack(alignment: .center, spacing: 42) {
-                VStack(spacing: 18) {
-                    dpad
-                    StickIndicator(
-                        title: "Left Stick",
-                        x: leftStick.x,
-                        y: leftStick.y,
-                        color: .blue
-                    )
-                }
+    // MARK: - One player: both Joy-Con attached to a screen
 
-                Spacer(minLength: 42)
-                    .frame(maxWidth: 200)
+    private var colorway: JoyConColorway { JoyConColorway(rawValue: colorwayName) ?? .launch }
 
-                VStack(spacing: 18) {
-                    faceButtons
-                    StickIndicator(
-                        title: "Right Stick",
-                        x: rightStick.x,
-                        y: rightStick.y,
-                        color: .green
-                    )
+    // The stage's Joy-Con sit on each side of this screen.
+    private var handheld: some View {
+        console
+            .frame(maxWidth: 900)
+            .frame(maxWidth: .infinity)
+    }
+
+    /// The console from the front, a still of a 3D model, with the report on its screen.
+    private var console: some View {
+        Image(nsImage: NSImage(named: "Console") ?? NSImage())
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .accessibilityHidden(true)
+            .overlay {
+                GeometryReader { picture in
+                    // The panel takes 0.9865 of the picture's width and 0.8902 of its height, from 0.0584 down.
+                    screen
+                        .frame(width: 760, height: 398)
+                        .scaleEffect(picture.size.width * 0.9865 / 760)
+                        .position(x: picture.size.width / 2, y: picture.size.height * (0.0584 + 0.8902 / 2))
                 }
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity)
-            .well()
-        }
     }
+
+    // Laid out at one size and scaled with the console. Dark in both appearances.
+    private var screen: some View {
+        VStack(spacing: 14) {
+            ScreenStatus()
+
+            HStack(spacing: 56) {
+                StickPad(title: "Left Stick", x: leftStick.x, y: leftStick.y, color: Color(nsColor: colorway.accent(left: true)))
+                StickPad(title: "Right Stick", x: rightStick.x, y: rightStick.y, color: Color(nsColor: colorway.accent(left: false)))
+            }
+
+            HStack(spacing: 24) {
+                TriggerMeter(title: "ZL", value: triggerL, color: Color(nsColor: colorway.accent(left: true)))
+                TriggerMeter(title: "ZR", value: triggerR, color: Color(nsColor: colorway.accent(left: false)))
+            }
+
+            Spacer(minLength: 0)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                ForEach(RailButtonSource.allCases) { source in
+                    railChip(source)
+                }
+            }
+
+            Text(captureSource.map { "Press a button to bind \($0.title)" }
+                 ?? "Click a side rail button to bind it")
+                .font(.caption)
+                .foregroundStyle(captureSource == nil ? Color.secondary : .orange)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func railChip(_ source: RailButtonSource) -> some View {
+        let target = RailBindingTarget(rawValue: bindingValue(for: source)) ?? .none
+        let listening = captureSource == source
+        let held = source.isPressed(leftButtons: leftButtons, rightButtons: rightButtons)
+        return HStack(spacing: 6) {
+            Button {
+                beginCapture(for: source)
+            } label: {
+                HStack {
+                    Text(source.title)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Text(listening ? "Listening" : target.displayName)
+                        .fontWeight(.bold)
+                }
+                .lineLimit(1)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click, then press what \(source.title) should send")
+
+            if target != .none {
+                Button {
+                    setBinding(.none, for: source)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear \(source.title)")
+                .accessibilityLabel("Clear \(source.title)")
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .frame(height: 30)
+        .background(held ? source.sideColor.opacity(0.45) : Color.white.opacity(0.09), in: Capsule())
+        .overlay(Capsule().strokeBorder(listening ? Color.orange : .clear, lineWidth: 2))
+    }
+
+    // MARK: - Two players
 
     // Same assignment as playerForSide() in main.mm.
     private var splitSurface: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 6) {
-                Text("Two Players · Joy-Con Held Sideways")
-                    .font(.headline)
-                Image(systemName: "info.circle")
-                    .foregroundStyle(.secondary)
-                    .help("Circle = Joy-Con button · caption = DualSense output")
-                    .accessibilityLabel("Circle: Joy-Con button. Caption: DualSense output.")
-            }
-            HStack(alignment: .top, spacing: Layout.sectionSpacing) {
-                SidewaysPadView(player: 1, isLeft: !splitSwap, controller: splitSwap ? rightController : leftController)
-                    .equatable()
-                SidewaysPadView(player: 2, isLeft: splitSwap, controller: splitSwap ? leftController : rightController)
-                    .equatable()
-            }
-        }
-    }
-
-    private var dpad: some View {
-        VStack(spacing: 5) {
-            ButtonIndicator(isPressed: leftButtons & 0x0002 != 0, label: "↑")
-            HStack(spacing: 5) {
-                ButtonIndicator(isPressed: leftButtons & 0x0008 != 0, label: "←")
-                Color.clear.frame(width: 34, height: 34)
-                ButtonIndicator(isPressed: leftButtons & 0x0004 != 0, label: "→")
-            }
-            ButtonIndicator(isPressed: leftButtons & 0x0001 != 0, label: "↓")
-        }
-    }
-
-    private var faceButtons: some View {
-        VStack(spacing: 5) {
-            ButtonIndicator(isPressed: rightButtons & 0x000200 != 0, label: "X", color: .blue)
-            HStack(spacing: 5) {
-                ButtonIndicator(isPressed: rightButtons & 0x000100 != 0, label: "Y", color: .green)
-                Color.clear.frame(width: 34, height: 34)
-                ButtonIndicator(isPressed: rightButtons & 0x000800 != 0, label: "A", color: .red)
-            }
-            ButtonIndicator(isPressed: rightButtons & 0x000400 != 0, label: "B", color: .yellow)
-        }
-    }
-
-    private var shoulderSection: some View {
-        HStack(alignment: .top, spacing: 16) {
-            ShoulderGroup(
-                title: "Left Shoulder",
-                primaryLabel: "L",
-                primaryPressed: leftButtons & 0x0040 != 0,
-                secondaryLabel: "ZL",
-                secondaryPressed: leftButtons & 0x0080 != 0,
-                triggerValue: triggerL
-            )
-
-            ShoulderGroup(
-                title: "Right Shoulder",
-                primaryLabel: "R",
-                primaryPressed: rightButtons & 0x004000 != 0,
-                secondaryLabel: "ZR",
-                secondaryPressed: rightButtons & 0x008000 != 0,
-                triggerValue: triggerR
-            )
-        }
-    }
-
-    private var railButtons: some View {
-        Card("Side Rail Buttons") {
-            if let captureSource {
-                StatusBadge(title: "Press a button to bind \(captureSource.title)",
-                            color: .orange,
-                            systemImage: "record.circle")
-            }
-        } content: {
-            HStack(spacing: 12) {
-                ButtonIndicator(isPressed: leftButtons & 0x0020 != 0, label: "SL L", color: .purple)
-                ButtonIndicator(isPressed: leftButtons & 0x0010 != 0, label: "SR L", color: .purple)
-                ButtonIndicator(isPressed: rightButtons & 0x002000 != 0, label: "SL R", color: .blue)
-                ButtonIndicator(isPressed: rightButtons & 0x001000 != 0, label: "SR R", color: .blue)
-            }
-
-            VStack(spacing: 0) {
-                ForEach(RailButtonSource.allCases) { source in
-                    Divider()
-                    railBindingRow(source)
-                        .padding(.vertical, 8)
-                }
-            }
-        }
-    }
-
-    private func railBindingRow(_ source: RailButtonSource) -> some View {
-        let target = RailBindingTarget(rawValue: bindingValue(for: source)) ?? .none
-        return HStack(spacing: 10) {
-            ButtonIndicator(isPressed: source.isPressed(leftButtons: leftButtons, rightButtons: rightButtons),
-                            label: source.shortLabel,
-                            color: source.sideColor)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(source.title)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                Text(target.displayName)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                beginCapture(for: source)
-            } label: {
-                Label(captureSource == source ? "Listening" : "Bind",
-                      systemImage: captureSource == source ? "record.circle" : "arrow.triangle.2.circlepath")
-            }
-
-            Button {
-                setBinding(.none, for: source)
-            } label: {
-                Label("Clear", systemImage: "xmark")
-            }
-            .disabled(target == .none)
-        }
-    }
-
-    private var systemButtons: some View {
-        Card("System Buttons") {
-            HStack(spacing: 12) {
-                ButtonIndicator(isPressed: leftButtons & 0x0100 != 0, label: "−", color: .gray)
-                ButtonIndicator(isPressed: rightButtons & 0x000002 != 0, label: "+", color: .gray)
-                ButtonIndicator(isPressed: leftButtons & 0x2000 != 0, label: "CAP", color: .gray)
-                ButtonIndicator(isPressed: rightButtons & 0x000010 != 0, label: "HOME", color: .gray)
-                ButtonIndicator(isPressed: leftButtons & 0x0800 != 0, label: "L3", color: .gray)
-                ButtonIndicator(isPressed: rightButtons & 0x000004 != 0, label: "R3", color: .gray)
-            }
+            Text("Two Players · Joy-Con Held Sideways")
+                .font(.headline)
+            SidewaysPadView(player: 1, isLeft: !splitSwap, controller: splitSwap ? rightController : leftController,
+                            colorway: colorway)
+                .equatable()
+            SidewaysPadView(player: 2, isLeft: splitSwap, controller: splitSwap ? leftController : rightController,
+                            colorway: colorway)
+                .equatable()
         }
     }
 
@@ -351,18 +275,88 @@ struct GamepadView: View {
     }
 }
 
-/// Per-side packet totals. They change with every packet, so this reads the
-/// low-rate store instead of dragging the whole surface card along at 30 Hz.
-private struct PacketSummary: View {
+/// Player number and batteries at the top of the console screen. Battery changes
+/// rarely, so this reads the low-rate store.
+private struct ScreenStatus: View {
     @EnvironmentObject private var overview: ControllerOverviewStore
 
     var body: some View {
-        let left = overview.controllers.first { $0.side == "left" }
-        let right = overview.controllers.first { $0.side == "right" }
-        Text("\(left.map { "L \($0.packetCount)" } ?? "L missing") · \(right.map { "R \($0.packetCount)" } ?? "R missing")")
+        HStack {
+            Text("P1")
+                .foregroundStyle(SwitchColor.joyConBlue)
+            Spacer()
+            Text("\(battery("left", "L")) · \(battery("right", "R"))")
+                .monospacedDigit()
+        }
+        .font(.callout.weight(.bold))
+    }
+
+    private func battery(_ side: String, _ letter: String) -> String {
+        guard let controller = overview.controllers.first(where: { $0.side == side }),
+              controller.isConnected else { return "\(letter) missing" }
+        return controller.batteryLevel.map { "\(letter) \(Int($0))%" } ?? "\(letter) ?"
+    }
+}
+
+private struct StickPad: View {
+    let title: String
+    let x: Int16
+    let y: Int16
+    let color: Color
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 1.5)
+                Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
+                Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
+                Circle()
+                    .fill(color)
+                    .frame(width: 22, height: 22)
+                    // Y is not negated: the decoder's Y already points down, like
+                    // the screen's. X is correct as it is: tilt right, dot goes right.
+                    .offset(x: CGFloat(x) / 32767 * 48, y: CGFloat(y) / 32767 * 48)
+            }
+            .frame(width: 120, height: 120)
+
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("\(x), \(y)")
+                .font(.callout.weight(.bold))
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TriggerMeter: View {
+    let title: String
+    let value: UInt8
+    let color: Color
+
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(value)")
+                    .monospacedDigit()
+            }
             .font(.caption)
-            .monospacedDigit()
             .foregroundStyle(.secondary)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(color)
+                        .frame(width: proxy.size.width * CGFloat(value) / 255)
+                }
+            }
+            .frame(height: 8)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -383,19 +377,10 @@ private enum RailButtonSource: String, CaseIterable, Identifiable {
         }
     }
 
-    var shortLabel: String {
-        switch self {
-        case .leftSL: return "SL L"
-        case .leftSR: return "SR L"
-        case .rightSL: return "SL R"
-        case .rightSR: return "SR R"
-        }
-    }
-
     var sideColor: Color {
         switch self {
-        case .leftSL, .leftSR: return .purple
-        case .rightSL, .rightSR: return .blue
+        case .leftSL, .leftSR: return SwitchColor.joyConBlue
+        case .rightSL, .rightSR: return SwitchColor.joyConRed
         }
     }
 
@@ -485,6 +470,7 @@ private struct SidewaysPadView: View, Equatable {
     let player: Int
     let isLeft: Bool
     let controller: ControllerState?
+    let colorway: JoyConColorway
 
     private var buttons: UInt32 {
         (isLeft ? controller?.leftButtons : controller?.rightButtons) ?? 0
@@ -493,15 +479,24 @@ private struct SidewaysPadView: View, Equatable {
     // (mask, physical label) for the buttons that land west / north / east / south once turned.
     private var face: [(mask: UInt32, label: String)] {
         isLeft
-            ? [(0x0002, "↑"), (0x0004, "→"), (0x0001, "↓"), (0x0008, "←")]   // turned counterclockwise
-            : [(0x0400, "B"), (0x0100, "Y"), (0x0200, "X"), (0x0800, "A")]   // turned clockwise
+            ? [(0x0002, "Up"), (0x0004, "Right"), (0x0001, "Down"), (0x0008, "Left")]   // turned counterclockwise
+            : [(0x0400, "B"), (0x0100, "Y"), (0x0200, "X"), (0x0800, "A")]             // turned clockwise
     }
 
-    private var sl: UInt32 { isLeft ? 0x0020 : 0x2000 }
-    private var sr: UInt32 { isLeft ? 0x0010 : 0x1000 }
-    private var options: UInt32 { isLeft ? 0x0100 : 0x0002 }
-    private var ps: UInt32 { isLeft ? 0x2000 : 0x0010 }
-    private var l3: UInt32 { isLeft ? 0x0800 : 0x0004 }
+    // Every input this pad sends: Joy-Con button, DualSense output.
+    private var mappings: [(mask: UInt32, label: String, output: String)] {
+        [
+            (isLeft ? 0x0020 : 0x2000, "SL", "L1"),
+            (isLeft ? 0x0010 : 0x1000, "SR", "R1"),
+            (face[3].mask, face[3].label, "×"),
+            (face[2].mask, face[2].label, "○"),
+            (face[0].mask, face[0].label, "□"),
+            (face[1].mask, face[1].label, "△"),
+            (isLeft ? 0x0100 : 0x0002, isLeft ? "−" : "+", "Options"),
+            (isLeft ? 0x2000 : 0x0010, isLeft ? "Capture" : "Home", "PS"),
+            (isLeft ? 0x0800 : 0x0004, "Stick Click", "L3"),
+        ]
+    }
 
     // The upright stick turned a quarter with the Joy-Con, as main.mm sends it (stickLX/LY).
     private var stick: (x: Int16, y: Int16) {
@@ -513,179 +508,62 @@ private struct SidewaysPadView: View, Equatable {
 
     // Redraw only when something this pad draws changes, not on every sample.
     static func == (a: SidewaysPadView, b: SidewaysPadView) -> Bool {
-        a.player == b.player && a.isLeft == b.isLeft && a.buttons == b.buttons && a.stick == b.stick
+        a.player == b.player && a.isLeft == b.isLeft && a.colorway == b.colorway
+            && a.buttons == b.buttons && a.stick == b.stick
             && a.controller?.status == b.controller?.status
             && a.controller?.isConnected == b.controller?.isConnected
     }
 
-    var body: some View {
-        Card("Player \(player)") {
-            StatusBadge(title: controller?.statusText ?? "Disconnected",
-                        color: controller?.statusColor ?? .red)
-        } content: {
-            Text("\(isLeft ? "Left" : "Right") Joy-Con → DualSense \(player)")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            VStack(spacing: 14) {
-                HStack {   // the rail, on top when held sideways
-                    pressed(sl, "SL", "L1", .purple)
-                    Spacer()
-                    pressed(sr, "SR", "R1", .purple)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.secondary.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                HStack(alignment: .center, spacing: 8) {
-                    StickIndicator(title: "Stick → Left Stick", x: stick.x, y: stick.y,
-                                   color: isLeft ? .blue : .green, diameter: 88)
-                    Spacer()
-                    VStack(spacing: 2) {
-                        pressed(face[1].mask, face[1].label, "△", .green)
-                        HStack(spacing: 30) {
-                            pressed(face[0].mask, face[0].label, "□", .pink)
-                            pressed(face[2].mask, face[2].label, "○", .red)
-                        }
-                        pressed(face[3].mask, face[3].label, "×", .blue)
-                    }
-                }
-
-                HStack(spacing: 16) {
-                    pressed(l3, "L3", "Click", .gray)
-                    pressed(options, isLeft ? "−" : "+", "Options", .gray)
-                    pressed(ps, isLeft ? "CAP" : "HOME", "PS", .gray)
-                }
-            }
-            .padding(12)
-            .opacity(controller?.isConnected == true ? 1 : 0.45)
-            .well()
-        }
-    }
-
-    private func pressed(_ mask: UInt32, _ label: String, _ output: String, _ color: Color) -> some View {
-        VStack(spacing: 2) {
-            ButtonIndicator(isPressed: buttons & mask != 0, label: label, color: color)
-            Text(output)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-    }
-}
-
-private struct ShoulderGroup: View {
-    let title: String
-    let primaryLabel: String
-    let primaryPressed: Bool
-    let secondaryLabel: String
-    let secondaryPressed: Bool
-    let triggerValue: UInt8
+    private var accent: Color { Color(nsColor: colorway.accent(left: isLeft)) }
 
     var body: some View {
-        Card(title) {
-            HStack(spacing: 12) {
-                ButtonIndicator(isPressed: primaryPressed, label: primaryLabel, color: .purple)
-                ButtonIndicator(isPressed: secondaryPressed, label: secondaryLabel, color: .purple)
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("Analog")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text("\(triggerValue)")
+        Card {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Player \(player)")
+                        .font(.title3.weight(.bold))
+                    Text("\(isLeft ? "Left" : "Right") Joy-Con → DualSense \(player) · Stick → Left Stick \(stick.x), \(stick.y)")
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
-                TriggerMeter(value: triggerValue, color: .purple)
+                Spacer()
+                StatusBadge(title: controller?.statusText ?? "Disconnected",
+                            color: controller?.statusColor ?? .red)
             }
+
+            HStack(spacing: 16) {
+                FitWidth(size: CGSize(width: JoyConView.size.height, height: JoyConView.size.width)) {
+                    JoyConView(isLeft: isLeft, sideways: true, player: controller?.isConnected == true ? player : 0, buttons: buttons, stickX: stick.x, stickY: stick.y, colorway: colorway)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(colorway.backdrop(left: isLeft),
+                            in: RoundedRectangle(cornerRadius: Layout.wellRadius, style: .continuous))
+
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], spacing: 2) {
+                    ForEach(mappings, id: \.label) { mapping in
+                        let lit = buttons & mapping.mask != 0
+                        HStack {
+                            Text(mapping.label).foregroundStyle(lit ? .primary : .secondary)
+                            Spacer(minLength: 4)
+                            Text(mapping.output).fontWeight(lit ? .bold : .regular)
+                        }
+                        .font(.callout)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(lit ? accent.opacity(0.4) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 4))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(lit ? "Pressed" : "")
+                    }
+                }
+                .frame(width: 250)
+            }
+            .opacity(controller?.isConnected == true ? 1 : 0.45)
         }
-    }
-}
-
-private struct TriggerMeter: View {
-    let value: UInt8
-    let color: Color
-
-    private var normalizedValue: CGFloat {
-        CGFloat(value) / 255.0
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.08))
-                Capsule()
-                    .fill(color)
-                    .frame(width: proxy.size.width * normalizedValue)
-            }
-        }
-        .frame(height: 6)
-    }
-}
-
-private struct StickIndicator: View {
-    let title: String
-    let x: Int16
-    let y: Int16
-    let color: Color
-    var diameter: CGFloat = 108
-
-    var body: some View {
-        VStack(spacing: 8) {
-            ZStack {
-                Circle()
-                    .fill(color.opacity(0.14))
-                    .frame(width: diameter, height: diameter)
-                Circle()
-                    .strokeBorder(color.opacity(0.3), lineWidth: 1)
-                    .frame(width: diameter, height: diameter)
-                Circle()
-                    .fill(color)
-                    .frame(width: 18, height: 18)
-                    // UI-only axis remap. Y needed flipping on its own —
-                    // the decoder emits joycon2cpp's `-y * 32767`, which
-                    // games/DS4 want but which the SwiftUI screen-space
-                    // rendered upside down. X is already correct as-is:
-                    // tilt right → outX positive → dot offsets right.
-                    // Keeping this comment because I broke this twice by
-                    // negating X "to be consistent".
-                    .offset(
-                        x: CGFloat(x) / 32767 * diameter * 7 / 18,
-                        y: CGFloat(y) / 32767 * diameter * 7 / 18
-                    )
-            }
-
-            VStack(spacing: 1) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text("\(x), \(y)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .monospacedDigit()
-            }
-        }
-    }
-}
-
-struct ButtonIndicator: View {
-    let isPressed: Bool
-    let label: String
-    var color: Color = .blue
-
-    var body: some View {
-        Text(label)
-            .font(.system(size: label.count > 3 ? 10 : 13, weight: .semibold))
-            .foregroundColor(isPressed ? .white : .secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-            .frame(width: 38, height: 38)
-            .background(isPressed ? color : Color.primary.opacity(0.08), in: Circle())
     }
 }
 

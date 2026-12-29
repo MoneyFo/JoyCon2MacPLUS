@@ -15,9 +15,9 @@ struct JoyCon2MacApp: App {
                 .environmentObject(daemonBridge.overviewStore)
         }
         .windowToolbarStyle(.unified)
+        .defaultSize(width: 1100, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            SidebarCommands()
             // Every toolbar action is also reachable from the menu bar.
             CommandMenu("Daemon") {
                 Button(daemonBridge.isDaemonRunning ? "Stop Daemon" : "Start Daemon") {
@@ -34,6 +34,7 @@ struct JoyCon2MacApp: App {
         Settings {
             SettingsView()
                 .environmentObject(daemonBridge)
+                .frame(minWidth: 500, minHeight: 600)
         }
     }
 }

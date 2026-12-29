@@ -1,6 +1,9 @@
 // Fake controllers for looking at the UI without Joy-Cons. Only build.sh here compiles this file.
 // Scenarios: -preview pair (default) | one | lost | empty | bluetooth
-import Foundation
+// Add -dark YES to see the dark appearance.
+// -live still|moving feeds 30 samples a second, to measure load; -page gyro opens that pane.
+import AppKit
+import simd
 
 extension SystemController {
     static let preview = [
@@ -13,6 +16,9 @@ extension SystemController {
 extension DaemonBridge {
     func loadPreviewData() {
         let scenario = UserDefaults.standard.string(forKey: "preview") ?? "pair"
+        if UserDefaults.standard.bool(forKey: "dark") {
+            DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        }
         isDaemonRunning = true
         virtualPadHotplug = true
         bluetoothProblem = scenario == "bluetooth"
@@ -30,15 +36,59 @@ extension DaemonBridge {
         }
 
         var left = Self.previewController(side: "left", status: "streaming")
-        left.leftButtons = 0x0002 | 0x0020         // Up, SL
+        left.leftButtons = 0x0002 | 0x0020 | 0x0080   // Up, SL, ZL
+        left.triggerL = 255
         left.leftStickX = -18000
         left.leftStickY = 12000
+
+        // Tilted up towards upright, so the Gyro page has a pose to show.
+        let tilt = simd_quatd(angle: 1.0, axis: SIMD3(1, 0, 0)).vector
+        left.orientation = tilt
+        right.orientation = tilt
 
         switch scenario {
         case "empty", "bluetooth": controllers = []
         case "one": controllers = [left]
         default: controllers = [left, right]
         }
+
+        guard let live = UserDefaults.standard.string(forKey: "live") else { return }
+        let base = controllers
+        // Self-check of what may be skipped.
+        var noisy = left
+        noisy.gyroX += 1
+        noisy.packetCount += 1
+        var pressed = left
+        pressed.leftButtons ^= 1
+        precondition(noisy.looks(like: left) && !pressed.looks(like: left))
+        var tick = 0.0
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            tick += 1
+            self?.publish(base.map { Self.sample($0, at: tick, moving: live == "moving") })
+        }
+    }
+
+    /// One report: the noise of a Joy-Con at rest, or one being waved about.
+    private static func sample(_ base: ControllerState, at tick: Double, moving: Bool) -> ControllerState {
+        var c = base
+        func noise(_ amount: Double) -> Double { .random(in: -amount...amount) }
+        let sway = moving ? sin(tick / 20) : 0
+        c.orientation = (simd_quatd(angle: 1.0 + 0.6 * sway + noise(0.0005), axis: SIMD3(1, 0, 0))
+            * simd_quatd(angle: 0.5 * sway, axis: SIMD3(0, 0, 1))).vector
+        c.gyroX = 60 * sway + noise(0.4)
+        c.gyroY = noise(0.4)
+        c.gyroZ = 40 * sway + noise(0.4)
+        c.accelX = 0.3 * sway + noise(0.004)
+        c.accelY = noise(0.004)
+        c.accelZ = 1 + noise(0.004)
+        c.leftStickX = c.leftStickX &+ Int16(moving ? 6000 * sway : noise(40))
+        c.packetCount += UInt32(tick)
+        return c
+    }
+
+    static func page() -> AppSection {
+        let name = UserDefaults.standard.string(forKey: "page")
+        return AppSection.allCases.first { "\($0)" == name } ?? .controllers
     }
 
     private static func previewController(side: String, status: String) -> ControllerState {

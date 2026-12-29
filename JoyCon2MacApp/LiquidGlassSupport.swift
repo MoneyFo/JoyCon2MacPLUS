@@ -25,8 +25,9 @@ enum Layout {
     static let pageMaxWidth: CGFloat = 940
     static let sectionSpacing: CGFloat = 16
     static let cardPadding: CGFloat = 16
-    static let cardRadius: CGFloat = 18
-    static let wellRadius: CGFloat = 10
+    // Panels (matching a grouped Form section) and what is recessed inside one.
+    static let cardRadius: CGFloat = 12
+    static let wellRadius: CGFloat = 8
 }
 
 // MARK: - Content layer

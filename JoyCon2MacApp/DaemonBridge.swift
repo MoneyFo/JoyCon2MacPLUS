@@ -3,7 +3,7 @@ import Combine
 import AppKit
 import Darwin
 
-struct ControllerState: Identifiable {
+struct ControllerState: Identifiable, Equatable {
     let id: String
     var side: String
     var name: String
@@ -64,6 +64,33 @@ struct ControllerState: Identifiable {
     var rssi: Int
 }
 
+extension ControllerState {
+    /// Nothing a person would see has changed: sensor noise and the running
+    /// counters aside. A field not listed here has to match exactly.
+    func looks(like other: ControllerState) -> Bool {
+        var mine = self
+        func forgive(_ field: WritableKeyPath<ControllerState, Double>, _ slack: Double) {
+            if abs(mine[keyPath: field] - other[keyPath: field]) <= slack { mine[keyPath: field] = other[keyPath: field] }
+        }
+        func forgive(_ stick: WritableKeyPath<ControllerState, Int16>) {
+            if abs(Int(mine[keyPath: stick]) - Int(other[keyPath: stick])) <= 300 { mine[keyPath: stick] = other[keyPath: stick] }
+        }
+        for field in [\ControllerState.gyroX, \.gyroY, \.gyroZ] { forgive(field, 2) }
+        for field in [\ControllerState.accelX, \.accelY, \.accelZ] { forgive(field, 0.02) }
+        for stick in [\ControllerState.leftStickX, \.leftStickY, \.rightStickX, \.rightStickY] { forgive(stick) }
+        // Within 0.2 degrees of the same pose.
+        if let a = mine.orientation, let b = other.orientation, abs((a * b).sum()) >= cos(0.1 * .pi / 180) {
+            mine.orientation = b
+        }
+        mine.packetCount = other.packetCount
+        mine.rssi = other.rssi
+        mine.batteryVoltage = other.batteryVoltage
+        mine.batteryCurrent = other.batteryCurrent
+        mine.controllerTemperature = other.controllerTemperature
+        return mine == other
+    }
+}
+
 /// High-rate controller snapshots live outside `DaemonBridge` so publishing a
 /// stick or IMU sample does not invalidate every view that observes daemon
 /// lifecycle, settings, or NFC state.
@@ -76,6 +103,14 @@ final class ControllerStore: ObservableObject {
     /// are visible, and on a constant while hidden, so a hidden pane costs one
     /// cheap `body` call per sample instead of a full redraw.
     private(set) var revision: UInt64 = 0
+
+    private var following: AnyCancellable?
+
+    /// For a page's own copy (see `FollowsControllers`): take `source`'s current
+    /// controllers and every later change, until called with nil.
+    func follow(_ source: ControllerStore?) {
+        following = source?.$controllers.sink { [weak self] in self?.controllers = $0 }
+    }
 }
 
 /// The same controllers at a rate suited to panes that are mostly settings
@@ -1292,8 +1327,23 @@ class DaemonBridge: ObservableObject {
         }
 
         if changed {
-            controllers = updated
+            publish(updated)
         }
+    }
+
+    private var lastPublishUptime: TimeInterval = 0
+
+    /// A Joy-Con at rest still reports 30 times a second, and redrawing for
+    /// each one cost a third of a core. Only visible changes go out at once;
+    /// the counters follow once a second, faster while a heading is recentring.
+    func publish(_ updated: [ControllerState]) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let unchanged = updated.count == controllers.count
+            && zip(updated, controllers).allSatisfy { $0.looks(like: $1) }
+        let settling = HeadingReference.left.isSettling || HeadingReference.right.isSettling
+        guard !unchanged || now - lastPublishUptime >= (settling ? 0.25 : 1) else { return }
+        lastPublishUptime = now
+        controllers = updated
     }
 
     // MARK: - Misc

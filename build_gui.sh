@@ -40,6 +40,7 @@ if [ -f "$ROOT_DIR/JoyCon2MacApp/AppIcon.icns" ]; then
     # -X: Finder metadata on the file would make codesign refuse the app.
     cp -X "$ROOT_DIR/JoyCon2MacApp/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
+cp -X "$ROOT_DIR"/JoyCon2MacApp/*.png "$RESOURCES_DIR/"
 if [ -n "$APP_PROVISIONING_PROFILE" ]; then
     cp "$APP_PROVISIONING_PROFILE" "$CONTENTS_DIR/embedded.provisionprofile"
 fi

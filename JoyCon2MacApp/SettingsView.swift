@@ -233,7 +233,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 500, minHeight: 600)
     }
     
     func showLogs() {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum AppSection: String, CaseIterable, Identifiable {
+enum AppSection: String, CaseIterable, Identifiable {
     case controllers = "Controllers"
     case gamepad = "Gamepad"
     case mouse = "Mouse"
@@ -12,7 +12,7 @@ private enum AppSection: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .controllers: return "gamecontroller"
+        case .controllers: return "" // drawn: JoyConPairIcon
         case .gamepad: return "dpad"
         case .mouse: return "computermouse"
         case .gyro: return "gyroscope"
@@ -22,155 +22,67 @@ private enum AppSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// The window is a standard sidebar + detail split view. The sidebar and the
-/// toolbar are system components, so they pick up Liquid Glass on their own;
-/// nothing here paints a background behind either of them.
+/// The page on top and a dock of round buttons under it, like the console's
+/// HOME menu. The toolbar is the system one; nothing is painted behind it.
 struct MainWindow: View {
     @EnvironmentObject var daemonBridge: DaemonBridge
-    @State private var selection: AppSection? = .controllers
+#if UI_PREVIEW
+    @State private var selection = DaemonBridge.page()
+#else
+    @State private var selection = AppSection.controllers
+#endif
     // Panes that have been built. A pane is built once and then kept: see
     // `detail`.
     @State private var loadedSections: Set<AppSection> = []
-    // Collapsing the sidebar leaves an icon rail instead of nothing. The rail
-    // is not a narrow sidebar: the system sidebar is hidden as usual (so the
-    // toolbar spans the window and the sidebar button sits by the window
-    // controls) and the rail is drawn at the leading edge of the detail.
-    @AppStorage("sidebar.compact") private var compactSidebar = false
-    // On expanding, macOS keeps the page still while the glass sidebar
-    // slides in and then narrows it in one step. The rail stays until that
-    // step and goes in the same layout pass (see `body`), so the page moves
-    // once. Removing it at the click made the page jump left first.
-    @State private var expandingFromRail = false
-    @State private var compactDetailWidth: CGFloat = 0
-    @State private var detailWidth: CGFloat = 0
-    // Page width with the full sidebar showing, to know how wide it is.
-    @State private var expandedDetailWidth: CGFloat = 0
-    // macOS moves the page in one step when the sidebar opens or closes.
-    // The page is drawn offset back to where it was and then eased to its
-    // new place, so the step reads as a glide.
-    @State private var pageGlideOffset: CGFloat = 0
-    // macOS widens the page about 100 ms before it reports the collapse. The
-    // split view's own collapsed flag is already set then, so the rail and
-    // the glide start with the widening instead of after it.
-    @State private var collapsingToRail = false
-    // Set at the first width change of a collapse, when AppKit's flag is
-    // still true; it reads false again by the time the page jumps.
-    @State private var collapseArmed = false
-    @State private var collapseFallback: DispatchWorkItem?
-    @State private var splitView = SplitViewLocator()
-    @State private var expandFallback: DispatchWorkItem?
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var selectedSection: AppSection {
-        selection ?? .controllers
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("splitMode") private var splitMode = false
+
+    // The whole window is one black stage in dark mode.
+    private var onBlack: Bool { colorScheme == .dark }
+
+    private func placement(of section: AppSection) -> JoyConStage.Placement {
+        switch section {
+        case .controllers:
+            return daemonBridge.bluetoothProblem != nil && daemonBridge.connectedControllerCount == 0
+                ? .away : .together
+        case .gamepad:
+            // Two players draw their own Joy-Con, held sideways.
+            return splitMode ? .away : .apart
+        default:
+            return .apart
+        }
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: Binding(
-            get: { compactSidebar ? .detailOnly : .all },
-            set: { compactSidebar = ($0 == .detailOnly) }
-        )) {
-            sidebar
-                .background(SplitViewFinder(locator: splitView))
-        } detail: {
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                // Shown while collapsed, and while expanding until the page
-                // narrows (the sidebar has arrived).
-                // The frame in which macOS moves the page. The rail change and
-                // the glide's starting offset are worked out here, in the same
-                // layout pass, so that frame is never drawn at the new place;
-                // `onChange(of: width)` then starts the glide from the same
-                // offset.
-                let sidebarArrived = expandingFromRail && width < compactDetailWidth - 1
-                let collapseStep = width - expandedDetailWidth
-                let sidebarLeft = collapseArmed && !collapsingToRail
-                    && collapseStep > Self.railTotalWidth
-                let showRail = (compactSidebar || collapsingToRail || expandingFromRail || sidebarLeft)
-                    && !sidebarArrived
-                let startOffset: CGFloat? = sidebarArrived
-                    ? Self.railTotalWidth - (compactDetailWidth - width)
-                    : (sidebarLeft ? collapseStep - Self.railTotalWidth : nil)
-                HStack(spacing: 0) {
-                    if showRail {
-                        // Appears at full width with no layout animation,
-                        // only a fade (inside SidebarRail). Sliding it in
-                        // pushed the page a second time right after macOS
-                        // had moved it.
-                        SidebarRail(selection: $selection,
-                                    controllerCount: daemonBridge.connectedControllerCount)
-                        Divider()
-                    }
-                    detail
-                        .offset(x: startOffset ?? pageGlideOffset)
-                }
-                .onAppear {
-                    detailWidth = width
-                    if compactSidebar { compactDetailWidth = width } else { expandedDetailWidth = width }
-                }
-                .onChange(of: width) { newWidth in
-                    detailWidth = newWidth
-                    if compactSidebar {
-                        compactDetailWidth = newWidth
-                    } else if expandingFromRail && newWidth < compactDetailWidth - 1 {
-                        // The sidebar arrived: the page moved right by the
-                        // sidebar's width, less the rail that just went.
-                        let sidebarWidth = compactDetailWidth - newWidth
-                        endExpanding()
-                        glidePage(from: Self.railTotalWidth - sidebarWidth)
-                    } else if !expandingFromRail && !collapsingToRail {
-                        if splitView.sidebarCollapsed && !collapseArmed {
-                            armCollapse()
-                        }
-                        let step = newWidth - expandedDetailWidth
-                        if collapseArmed && step > Self.railTotalWidth {
-                            beginCollapsing(pageMovedLeftBy: step)
-                        } else if !collapseArmed {
-                            expandedDetailWidth = newWidth
-                        }
-                    }
+        VStack(spacing: 0) {
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            dock
+        }
+        .background((onBlack ? Color.black : Color.clear).ignoresSafeArea())
+        .toolbarBackground(onBlack ? .hidden : .automatic, for: .windowToolbar)
+        // The dock names the page.
+        .navigationTitle("")
+        // The toolbar always holds the same items. The second one changes
+        // its contents with the pane; adding and removing toolbar items on
+        // every switch was a large part of the lag.
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if selection == .controllers {
+                    ColorwayBar()
                 }
             }
-            .onChange(of: compactSidebar) { compact in
-                if compact {
-                    // macOS widens the page just before reporting the
-                    // collapse, so the width change above saw compact=false.
-                    compactDetailWidth = detailWidth
-                    endExpanding()
-                    if collapsingToRail {
-                        // Rail and glide already started with the widening.
-                        endCollapsing()
-                    } else {
-                        // Collapsed some other way (e.g. at launch or by
-                        // narrowing the window): glide if the page moved.
-                        let sidebarWidth = detailWidth - expandedDetailWidth
-                        if sidebarWidth > Self.railTotalWidth {
-                            glidePage(from: sidebarWidth - Self.railTotalWidth)
-                        }
-                    }
-                } else {
-                    expandingFromRail = true
-                    // In case the page never narrows (e.g. a very narrow window).
-                    let fallback = DispatchWorkItem { endExpanding() }
-                    expandFallback = fallback
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: fallback)
-                }
+            ToolbarItem(placement: .primaryAction) {
+                daemonButton
             }
-            .navigationTitle(selectedSection.rawValue)
-            .navigationSubtitle(statusSubtitle)
-                // The toolbar always holds the same two items. The second
-                // one changes its contents with the pane; adding and removing
-                // toolbar items on every switch was a large part of the lag.
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        daemonButton
-                    }
-                    ToolbarGroupSpacer()
-                    ToolbarItem {
-                        PaneActions(section: selectedSection,
-                                    daemonBridge: daemonBridge,
-                                    overview: daemonBridge.overviewStore)
-                    }
-                }
+            ToolbarGroupSpacer()
+            ToolbarItem {
+                PaneActions(section: selection,
+                            daemonBridge: daemonBridge,
+                            overview: daemonBridge.overviewStore)
+            }
         }
         .frame(minWidth: 900, minHeight: 600)
         .task {
@@ -187,108 +99,85 @@ struct MainWindow: View {
     /// selected one is shown. Switching is then a visibility change instead
     /// of tearing one pane down and constructing the next, which was costing
     /// 100 ms or more per click.
-    /// Rail plus its divider.
-    private static let railTotalWidth: CGFloat = 61
-
-    private func glidePage(from offset: CGFloat) {
-        var instant = Transaction()
-        instant.disablesAnimations = true
-        withTransaction(instant) { pageGlideOffset = offset }
-        withAnimation(.spring(response: 0.34, dampingFraction: 1.0)) {
-            pageGlideOffset = 0
-        }
-    }
-
-    private func armCollapse() {
-        collapseArmed = true
-        let fallback = DispatchWorkItem {
-            if !collapsingToRail && !compactSidebar { collapseArmed = false }
-        }
-        collapseFallback = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: fallback)
-    }
-
-    private func beginCollapsing(pageMovedLeftBy step: CGFloat) {
-        collapseFallback?.cancel()
-        collapseArmed = false
-        var instant = Transaction()
-        instant.disablesAnimations = true
-        withTransaction(instant) { collapsingToRail = true }
-        glidePage(from: step - Self.railTotalWidth)
-        // If the collapse is never reported, put things back.
-        let fallback = DispatchWorkItem {
-            if !compactSidebar { endCollapsing() }
-        }
-        collapseFallback = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: fallback)
-    }
-
-    private func endCollapsing() {
-        collapseFallback?.cancel()
-        collapseFallback = nil
-        collapseArmed = false
-        var instant = Transaction()
-        instant.disablesAnimations = true
-        withTransaction(instant) { collapsingToRail = false }
-    }
-
-    private func endExpanding() {
-        expandFallback?.cancel()
-        expandFallback = nil
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { expandingFromRail = false }
-    }
-
     private var detail: some View {
         ZStack {
+            // Behind the pages, so their controls get the clicks first.
+            JoyConStage(section: selection, placement: placement(of: selection))
+                .modifier(FollowsControllers(source: daemonBridge.controllerStore,
+                                             isShown: placement(of: selection) != .away))
+
             ForEach(AppSection.allCases) { section in
-                if section == selectedSection || loadedSections.contains(section) {
-                    let isActive = section == selectedSection
+                if section == selection || loadedSections.contains(section) {
+                    let isActive = section == selection
                     pane(for: section)
+                        .padding(.horizontal, placement(of: section) == .apart ? JoyConStage.sideWidth : 0)
+                        .frame(maxWidth: JoyConStage.pageWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // A scroll view touching the toolbar slides under it and
+                        // over its buttons; one point of room keeps it below.
+                        .padding(.top, 1)
+                        .mask(PageFade())
                         // Live panes stop redrawing while this is false.
                         .environment(\.isActivePane, isActive)
+                        .modifier(FollowsControllers(source: daemonBridge.controllerStore, isShown: isActive))
+                        // The page grows out of the gap as the Joy-Con part.
                         .opacity(isActive ? 1 : 0)
+                        .scaleEffect(isActive || reduceMotion ? 1 : 0.9)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.3).delay(isActive ? 0.12 : 0),
+                                   value: isActive)
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                 }
             }
         }
-        .onChange(of: selection) { newValue in
-            if let newValue {
-                loadedSections.insert(newValue)
-            }
-        }
+        .onChange(of: selection) { loadedSections.insert($0) }
     }
 
-    private var sidebar: some View {
-        List(selection: $selection) {
-            Section("Devices") {
-                row(.controllers, badge: daemonBridge.connectedControllerCount)
-            }
-
-            Section("Input") {
-                row(.gamepad)
-                row(.mouse)
-                row(.gyro)
-                row(.nfc)
-            }
-
-            Section("App") {
-                row(.settings)
+    /// One round button per pane, with the name under the current one.
+    /// Command-1 to Command-6 do the same from the keyboard.
+    private var dock: some View {
+        HStack(spacing: 22) {
+            ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { index, section in
+                dockItem(section, key: KeyEquivalent(Character("\(index + 1)")))
             }
         }
-        .listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
     }
 
-    // `.tag` has to be the outermost modifier on a row. With `.badge` applied
-    // after it, the list no longer saw the row as selectable, so clicking
-    // Controllers did nothing.
-    private func row(_ section: AppSection, badge: Int = 0) -> some View {
-        Label(section.rawValue, systemImage: section.icon)
-            .badge(badge)
-            .tag(section)
+    private func dockItem(_ section: AppSection, key: KeyEquivalent) -> some View {
+        let isSelected = section == selection
+        return Button {
+            selection = section
+        } label: {
+            VStack(spacing: 6) {
+                Group {
+                    if section == .controllers {
+                        JoyConPairIcon()
+                            .fill(style: FillStyle(eoFill: true))
+                            .frame(width: 24, height: 28)
+                    } else {
+                        Image(systemName: section.icon)
+                            .font(.system(size: 20, weight: .medium))
+                    }
+                }
+                // The current button is white in both appearances; the ring
+                // sets it off in light.
+                .foregroundStyle(isSelected ? Color.black : Color.primary)
+                .frame(width: 52, height: 52)
+                .background(Circle().fill(isSelected ? Color.white : Color.primary.opacity(0.08)))
+                .overlay(Circle().strokeBorder(Color.primary, lineWidth: isSelected ? 2.5 : 0))
+                Text(section.rawValue)
+                    .font(.caption.weight(.medium))
+                    .opacity(isSelected ? 1 : 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(key)
+        .help(section.rawValue)
+        .accessibilityLabel(section.rawValue)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     /// Global daemon switch. A toggle rather than a Start/Stop button so its
@@ -311,17 +200,6 @@ struct MainWindow: View {
         .help(daemonBridge.isDaemonRunning ? "Stop the JoyCon2Mac+ daemon" : "Start the JoyCon2Mac+ daemon")
     }
 
-    private var statusSubtitle: String {
-        guard daemonBridge.isDaemonRunning else { return "Daemon stopped" }
-        if daemonBridge.bluetoothProblem != nil { return "Bluetooth unavailable" }
-        let count = daemonBridge.connectedControllerCount
-        switch count {
-        case 0: return "Scanning for controllers"
-        case 1: return "1 controller connected"
-        default: return "\(count) controllers connected"
-        }
-    }
-
     @ViewBuilder
     private func pane(for section: AppSection) -> some View {
         switch section {
@@ -330,107 +208,81 @@ struct MainWindow: View {
         case .gamepad:
             GamepadView()
         case .mouse:
-            MouseView()
+            MouseView().scrollContentBackground(.hidden)
         case .gyro:
             GyroView()
         case .nfc:
             NFCView()
         case .settings:
-            SettingsView()
+            SettingsView().scrollContentBackground(.hidden)
         }
     }
 }
 
-// MARK: - Split view lookup
+/// Gives a view its own copy of the controllers, which follows only while the
+/// view is shown: every hidden page that watched the real store was laid out
+/// again on each report.
+struct FollowsControllers: ViewModifier {
+    let source: ControllerStore
+    let isShown: Bool
+    @StateObject private var copy = ControllerStore()
 
-/// Reference to the window's AppKit split view, to read whether the sidebar
-/// is collapsed before SwiftUI reports it.
-final class SplitViewLocator {
-    weak var controller: NSSplitViewController?
-    var sidebarCollapsed: Bool { controller?.splitViewItems.first?.isCollapsed ?? false }
-}
-
-private struct SplitViewFinder: NSViewRepresentable {
-    let locator: SplitViewLocator
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        guard locator.controller == nil else { return }
-        DispatchQueue.main.async {
-            var ancestor: NSView? = view
-            while let current = ancestor, !(current is NSSplitView) { ancestor = current.superview }
-            locator.controller = (ancestor as? NSSplitView)?.delegate as? NSSplitViewController
-        }
-    }
-}
-
-// MARK: - Icon rail shown while the sidebar is collapsed
-
-/// The sidebar's rows as icons only, in the same groups. The name of each
-/// pane is its tooltip and accessibility label; the controller count, which
-/// has no room here, becomes a small dot.
-private struct SidebarRail: View {
-    @Binding var selection: AppSection?
-    let controllerCount: Int
-    @State private var visible = false
-
-    var body: some View {
-        icons
-            .opacity(visible ? 1 : 0)
+    func body(content: Content) -> some View {
+        content
+            .environmentObject(copy)
             .onAppear {
-                withAnimation(.easeOut(duration: 0.28)) { visible = true }
+                copy.follow(source)
+                if !isShown { copy.follow(nil) }
             }
+            .onChange(of: isShown) { copy.follow($0 ? source : nil) }
     }
+}
 
-    private var icons: some View {
-        VStack(spacing: 6) {
-            item(.controllers, dot: controllerCount > 0)
-            groupGap
-            item(.gamepad)
-            item(.mouse)
-            item(.gyro)
-            item(.nfc)
-            groupGap
-            item(.settings)
-            Spacer(minLength: 0)
+/// Fades a page out towards the toolbar and the dock, so that what scrolls
+/// past them is not cut along a hard line.
+private struct PageFade: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: 18)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 28)
         }
-        .padding(.top, 14)
-        .frame(width: 60)
-        .frame(maxHeight: .infinity)
     }
+}
 
-    private var groupGap: some View {
-        Color.clear.frame(height: 10)
-    }
-
-    private func item(_ section: AppSection, dot: Bool = false) -> some View {
-        let isSelected = (selection ?? .controllers) == section
-        return Button {
-            selection = section
-        } label: {
-            Image(systemName: section.icon)
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.8))
-                .frame(width: 40, height: 40)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(isSelected ? Color.primary.opacity(0.08) : Color.clear)
-                )
-                .overlay(alignment: .topTrailing) {
-                    if dot {
-                        Circle()
-                            .fill(Color.secondary)
-                            .frame(width: 7, height: 7)
-                            .offset(x: -5, y: 5)
-                    }
-                }
-                .contentShape(Rectangle())
+/// The two Joy-Con 2 side by side: round outer corners, flat rails inside, the
+/// stick high on the left one and low on the right one.
+private struct JoyConPairIcon: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let width = rect.width * 0.44
+        func dot(_ x: CGFloat, _ y: CGFloat, _ radius: CGFloat) {
+            path.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
         }
-        .buttonStyle(.plain)
-        .help(section.rawValue)
-        .accessibilityLabel(section.rawValue)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        for isLeft in [true, false] {
+            let body = CGRect(x: isLeft ? rect.minX : rect.maxX - width, y: rect.minY,
+                              width: width, height: rect.height)
+            let outer = width * 0.6, rail = width * 0.12
+            let left = isLeft ? outer : rail, right = isLeft ? rail : outer
+            let topLeft = CGPoint(x: body.minX, y: body.minY), topRight = CGPoint(x: body.maxX, y: body.minY)
+            let bottomLeft = CGPoint(x: body.minX, y: body.maxY), bottomRight = CGPoint(x: body.maxX, y: body.maxY)
+            path.move(to: CGPoint(x: body.midX, y: body.minY))
+            path.addArc(tangent1End: topRight, tangent2End: bottomRight, radius: right)
+            path.addArc(tangent1End: bottomRight, tangent2End: bottomLeft, radius: right)
+            path.addArc(tangent1End: bottomLeft, tangent2End: topLeft, radius: left)
+            path.addArc(tangent1End: topLeft, tangent2End: topRight, radius: left)
+            path.closeSubpath()
+
+            // Even-odd filling turns these into holes.
+            dot(body.midX, body.minY + body.height * (isLeft ? 0.28 : 0.68), width * 0.27)
+            let cluster = body.minY + body.height * (isLeft ? 0.67 : 0.29)
+            for (dx, dy) in [(0.0, -1.0), (1, 0), (0, 1), (-1, 0)] {
+                dot(body.midX + dx * width * 0.25, cluster + dy * width * 0.25, width * 0.115)
+            }
+        }
+        return path
     }
 }
 
@@ -449,13 +301,16 @@ private struct PaneActions: View {
     var body: some View {
         switch section {
         case .controllers:
-            Button {
-                daemonBridge.restartDaemon()
-            } label: {
-                Label("Restart Scan", systemImage: "arrow.clockwise")
+            HStack {
+                PlayerOrderButton(daemonBridge: daemonBridge)
+                Button {
+                    daemonBridge.restartDaemon()
+                } label: {
+                    Label("Restart Scan", systemImage: "arrow.clockwise")
+                }
+                .labelStyle(.toolbarButton)
+                .help("Restart the daemon and scan for controllers again")
             }
-            .labelStyle(.toolbarButton)
-            .help("Restart the daemon and scan for controllers again")
 
         case .mouse:
             mouseAction
