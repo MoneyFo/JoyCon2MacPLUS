@@ -1,10 +1,15 @@
 # JoyCon2Mac+
 
+<p align="center">
+  <img src="docs/images/controllers.png" alt="JoyCon2Mac+ Controllers page: a left and a right Joy-Con 2 in 3D on a black background, colour sets above them and a row of round page buttons below" width="760">
+</p>
+
 JoyCon2Mac+ is a local fork of [JoyCon2Mac](https://github.com/OZORDI/JoyCon2Mac). It adds:
 
+- **A new interface:** the two Joy-Con 2 in 3D, in the official colour sets (the two special editions with patterns of our own). Buttons and sticks light up and move, and the Joy-Con lean with the gyro. They part to make room for each page and lie down for two players.
 - **Two players (Joy-Cons sideways):** a toggle in Settings → Virtual Driver. Each Joy-Con becomes its own virtual DualSense, held sideways: the left one is player 1, the right one player 2. Each has its own rumble, player LEDs and motion (turned to match the sideways grip). Mouse mode and gyro aiming are off in this mode.
 - **Hot-plug virtual pads:** a virtual DualSense exists only while its Joy-Con is connected.
-- **Player order:** swap the two players, or remove and add the virtual pads again so macOS lists them after your other controllers (Controllers page, which also lists what macOS sees).
+- **Player order:** swap the two players, or remove and add the virtual pads again so macOS lists them after your other controllers (**One Player / Two Players** button on the Controllers page, which also lists what macOS sees).
 - **Bluetooth Unavailable** message when Bluetooth is off or not allowed.
 - The app follows the running daemon when macOS hands back the one that is quitting.
 
@@ -17,10 +22,6 @@ The original README follows.
 # JoyCon2Mac
 
 JoyCon2Mac is a native macOS driver and companion app for Nintendo Switch 2 Joy-Cons. It connects to the Joy-Cons over Bluetooth Low Energy, then exposes virtual HID devices through a DriverKit system extension so macOS apps can see a real controller and mouse.
-
-<p align="center">
-  <img src="docs/images/controllers.png" alt="JoyCon2Mac Controllers page showing Joy-Con L and Joy-Con R connected, each with battery, temperature, packet count and mouse mode" width="760">
-</p>
 
 ## Install First
 
@@ -123,8 +124,8 @@ The version shown in Settings › About comes from the latest `vX.Y.Z` git tag (
 
 ### App
 
-- SwiftUI menu bar app.
-- Controller connection cards with battery, RSSI, packet counters, and telemetry.
+- SwiftUI menu bar app, with a row of round buttons to change page.
+- Controllers page: the two Joy-Con. Click one for its battery, address, packet counter and telemetry.
 - Gamepad tester with live buttons/sticks, SDL mode, Find My controls, and rail remapping.
 - Mouse page with mode, source, surface state, sensitivity, and button mapping.
 - Gyro page with live motion visualization.
