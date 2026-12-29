@@ -1,7 +1,8 @@
 // Fake controllers for looking at the UI without Joy-Cons. Only build.sh here compiles this file.
 // Scenarios: -preview pair (default) | one | lost | empty | bluetooth
 // Add -dark YES to see the dark appearance.
-// -live still|moving feeds 30 samples a second, to measure load; -page gyro opens that pane.
+// -live still|moving feeds 30 samples a second, to measure load; -page gyro opens that pane;
+// -hidden YES hides the window after a moment, as behind a game.
 import AppKit
 import simd
 
@@ -50,6 +51,10 @@ extension DaemonBridge {
         case "empty", "bluetooth": controllers = []
         case "one": controllers = [left]
         default: controllers = [left, right]
+        }
+
+        if UserDefaults.standard.bool(forKey: "hidden") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { NSApp.hide(nil) }
         }
 
         guard let live = UserDefaults.standard.string(forKey: "live") else { return }

@@ -133,7 +133,7 @@ The version shown in Settings › About comes from the latest `vX.Y.Z` git tag (
 
 ## Known Limitations
 
-- **High CPU and GPU use** while the window shows live Joy-Cons: 16–28% of one CPU core and 4.5–6% GPU on an Apple M5. To be fixed in the next update.
+- **CPU use while the window is visible:** measured in the UI preview on an Apple M5, 13–27% of one core while a Joy-Con moves and about 5% at rest. A hidden or covered window costs about 6% and no GPU.
 - The DriverKit extension is currently local/unverified and needs SIP plus AMFI disabled.
 - NFC reading and writing of NTAG tags and Amiibo has only been tested with a simulated tag. Bank, transit and MIFARE Classic cards are identified but cannot be read. See [docs/nfc-protocol.md](docs/nfc-protocol.md).
 - True macOS trackpad multitouch gestures are not implemented. Mouse mode is a HID mouse with wheel scrolling, not a virtual trackpad.

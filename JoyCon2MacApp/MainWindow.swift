@@ -220,12 +220,14 @@ struct MainWindow: View {
 }
 
 /// Gives a view its own copy of the controllers, which follows only while the
-/// view is shown: every hidden page that watched the real store was laid out
-/// again on each report.
+/// view is shown and the window can be seen: every page that watched the real
+/// store was laid out again on each report, even behind a game.
 struct FollowsControllers: ViewModifier {
     let source: ControllerStore
     let isShown: Bool
     @StateObject private var copy = ControllerStore()
+    /// False while the window is hidden, minimized, covered or on another Space.
+    @State private var onScreen = true
 
     func body(content: Content) -> some View {
         content
@@ -234,7 +236,10 @@ struct FollowsControllers: ViewModifier {
                 copy.follow(source)
                 if !isShown { copy.follow(nil) }
             }
-            .onChange(of: isShown) { copy.follow($0 ? source : nil) }
+            .onChange(of: isShown && onScreen) { copy.follow($0 ? source : nil) }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+                onScreen = NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) }
+            }
     }
 }
 

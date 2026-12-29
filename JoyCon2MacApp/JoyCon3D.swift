@@ -834,6 +834,9 @@ private struct JoyConSceneView: NSViewRepresentable {
         let view = Canvas()
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
+        // Each report eases over 80 ms, so it renders nearly all the time a Joy-Con
+        // moves: at the display's own rate that was several frames per report.
+        view.preferredFramesPerSecond = 30
         return view
     }
 

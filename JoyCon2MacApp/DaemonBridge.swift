@@ -106,10 +106,29 @@ final class ControllerStore: ObservableObject {
 
     private var following: AnyCancellable?
 
-    /// For a page's own copy (see `FollowsControllers`): take `source`'s current
-    /// controllers and every later change, until called with nil.
+    private var lastSlot = 0
+
+    /// For a view's own copy (see `FollowsControllers`): take `source`'s current
+    /// controllers and its later changes, until called with nil. Presses come at
+    /// once; sticks and motion 15 times a second, as every change redraws.
     func follow(_ source: ControllerStore?) {
-        following = source?.$controllers.sink { [weak self] in self?.controllers = $0 }
+        lastSlot = 0
+        following = source?.$controllers.sink { [weak self] latest in
+            guard let self else { return }
+            // The first report of each 1/15 s. Every copy picks the same one, so
+            // the stage and the page are redrawn together and not in turn.
+            let slot = Int(ProcessInfo.processInfo.systemUptime * 15)
+            guard slot != self.lastSlot || Self.pressed(latest, since: self.controllers) else { return }
+            self.lastSlot = slot
+            self.controllers = latest
+        }
+    }
+
+    private static func pressed(_ latest: [ControllerState], since old: [ControllerState]) -> Bool {
+        latest.count != old.count || zip(latest, old).contains { new, old in
+            new.buttons != old.buttons || new.leftButtons != old.leftButtons
+                || new.rightButtons != old.rightButtons || new.status != old.status
+        }
     }
 }
 
